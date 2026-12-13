@@ -1,6 +1,6 @@
 <script lang="ts">
   // Settings: a drawer on the Mac, a sheet on a phone.
-  import { S, live, send } from '../lib/live.svelte';
+  import { S, live, quit, send } from '../lib/live.svelte';
   import { FX_GROUPS, FX_KINDS, isFav, type Pass } from '../lib/protocol';
   import { LAYOUT_NAME, LAYOUTS, phoneView, SECS, setLayout, setPhase, setPicks, setRack, setSec, setWave, toast, ui, type Layout, type PhaseLook, type PicksLook, type Sec } from '../lib/ui.svelte';
   import { KEY_ROWS, keyName } from '../lib/keys.svelte';
@@ -37,6 +37,14 @@
     phones: 'smartphone',
   };
   const NAME: Record<Sec, string> = { audio: 'Audio', ctrl: 'Controls', lib: 'Library', look: 'Display', fx: 'Effects', mix: 'Transitions', phones: 'Phones' };
+  // A second press within a few seconds quits.
+  let sure = $state(false), sureT = 0;
+  function quitPress() {
+    if (sure) return void quit();
+    sure = true;
+    clearTimeout(sureT);
+    sureT = setTimeout(() => (sure = false), 4000);
+  }
   const rk = $derived(S()?.rack);
   const C = $derived(S()?.computer);
   const ENGINE: Record<string, string> = { mlx: 'Apple GPU', cuda: 'NVIDIA GPU', directml: 'GPU', coreml: 'Mac GPU', cpu: 'CPU' };
@@ -520,6 +528,7 @@
     <div class="sfoot">
       <span class="vled" class:on={live.connected}></span>
       {S() ? `seyir ${S()!.version} · ${S()!.build}` : '…'}
+      {#if live.desk}<button class="squit" class:sure onclick={quitPress}><Icon name="power" />{sure ? 'Quit seyir?' : 'Quit seyir'}</button>{/if}
     </div>
   </aside>
 {/if}

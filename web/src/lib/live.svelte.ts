@@ -12,6 +12,10 @@ export const live = $state({
   paired: true,
   /** Why the last pairing failed. */
   pairErr: '',
+  /** On seyir's own computer, not a phone: it may quit seyir. */
+  desk: false,
+  /** Quit from this page: nothing to reconnect to. */
+  stopped: false,
 });
 
 // The last state, replaced whole at each message: raw, as a new object 30
@@ -48,7 +52,7 @@ export async function connect() {
   };
   ws.onclose = () => {
     live.connected = false;
-    setTimeout(connect, 1000);
+    if (!live.stopped) setTimeout(connect, 1000);
   };
   ws.onmessage = (e) => {
     if (e.data instanceof ArrayBuffer) {
@@ -72,7 +76,18 @@ async function pairedNow(): Promise<boolean> {
     if (await pair(code)) return true;
   }
   const r = await fetch('/api/pair');
-  return r.ok && (await r.json()).paired;
+  if (!r.ok) return false;
+  const p = await r.json();
+  live.desk = !!p.desk;
+  return p.paired;
+}
+
+/** Stops seyir, as its menu bar item's Quit does; false if it would not. */
+export async function quit(): Promise<boolean> {
+  live.stopped = true;
+  const r = await fetch('/api/quit', { method: 'POST' }).catch(() => null);
+  if (!r?.ok) live.stopped = false;
+  return live.stopped;
 }
 
 /** Pairs this browser with the code seyir shows; false, and `live.pairErr` says why. */

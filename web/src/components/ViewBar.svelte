@@ -1,7 +1,8 @@
 <script lang="ts">
   // On top: the name, tonight's gig, the master, the time, the link to seyir, the
   // layout (a press goes to the next), full screen and the settings.
-  import { S, live } from '../lib/live.svelte';
+  import { S, live, quit } from '../lib/live.svelte';
+  import { pop } from '../lib/motion';
   import { cycleLayout, LAYOUT_NAME, LAYOUTS, setDig, ui, type Layout } from '../lib/ui.svelte';
   import { clockNow, gigTonight } from '../lib/tonight.svelte';
   import Master from './Master.svelte';
@@ -19,12 +20,26 @@
   const nextOne = $derived(LAYOUTS[(LAYOUTS.indexOf(ui.layout) + 1) % LAYOUTS.length]);
   const gig = $derived(gigTonight());
   const clock = $derived(clockNow());
+  // The logo, on seyir's own computer: its menu quits seyir.
+  let menu = $state<{ left: number; top: number } | null>(null);
+  function openMenu(e: MouseEvent) {
+    const r = (e.currentTarget as Element).getBoundingClientRect();
+    menu = menu ? null : { left: r.left, top: r.bottom + 6 };
+  }
 </script>
 
 <svelte:document onfullscreenchange={() => (full = !!document.fullscreenElement)} />
+<svelte:window
+  onpointerdown={(e) => menu && !(e.target as Element).closest('.cmenu, .vbrand') && (menu = null)}
+  onkeydown={(e) => menu && e.key === 'Escape' && (menu = null)}
+/>
 
 <div class="vbar">
-  <span class="vbrand"><img src="/icon.svg" alt="" />seyir</span>
+  {#if live.desk}
+    <button class="vbrand" aria-haspopup="menu" aria-expanded={!!menu} onclick={openMenu}><img src="/icon.svg" alt="" />seyir</button>
+  {:else}
+    <span class="vbrand"><img src="/icon.svg" alt="" />seyir</span>
+  {/if}
   {#if gig}<span class="tlc tgig"><b>{gig}</b></span>{/if}
   <span class="tgap"></span>
   <Phase />
@@ -51,3 +66,9 @@
     <Icon name="sliders-horizontal" />
   </button>
 </div>
+
+{#if menu}
+  <div class="cmenu" role="menu" style:left="{menu.left}px" style:top="{menu.top}px" transition:pop>
+    <button role="menuitem" onclick={() => ((menu = null), quit())}><Icon name="power" />Quit seyir</button>
+  </div>
+{/if}

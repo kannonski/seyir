@@ -49,7 +49,13 @@
   </section>
 {/snippet}
 
-{#if !live.paired}
+{#if live.stopped}
+  <main class="pair">
+    <img src="/icon.svg" width="72" height="72" alt="" />
+    <h1>seyir has stopped</h1>
+    <p>Open it again to play.</p>
+  </main>
+{:else if !live.paired}
   <Pair />
 {:else if phone}
   <Phone />
