@@ -527,6 +527,7 @@ test {
     _ = @import("midi.zig");
     _ = @import("mapping.zig");
     _ = @import("controllers.zig");
+    _ = @import("output.zig");
 }
 
 /// malloc for small blocks, the OS's pages for large ones: macOS malloc keeps

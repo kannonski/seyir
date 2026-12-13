@@ -16,6 +16,9 @@
 #include <pthread.h>
 #include <sched.h>
 #endif
+#if defined(__x86_64__) || defined(__i386__)
+#include <xmmintrin.h>
+#endif
 
 typedef void (*seyir_render_fn)(void* user, float* out, ma_uint32 frames, ma_uint32 channels);
 typedef void (*seyir_list_fn)(void* user, const char* name, int is_default);
@@ -67,9 +70,23 @@ static void on_log(void* user, ma_uint32 level, const char* msg) {
                 msg[0] && msg[strlen(msg) - 1] == '\n' ? "" : "\n");
 }
 
+// Tails decaying to silence fill the engine with denormals, which cost x86
+// a hundred cycles an operation (Apple silicon nothing): flushed to zero.
+void seyir_out_flush_denormals(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    unsigned m = _mm_getcsr();
+    if ((m & 0x8040) != 0x8040) _mm_setcsr(m | 0x8040); // FTZ | DAZ
+#elif defined(__aarch64__)
+    unsigned long long c;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(c));
+    if (!(c & (1ull << 24))) __asm__ volatile("msr fpcr, %0" ::"r"(c | (1ull << 24))); // FZ
+#endif
+}
+
 static void on_data(ma_device* dev, void* output, const void* input, ma_uint32 frames) {
     (void)input;
     seyir_out* o = dev->pUserData;
+    seyir_out_flush_denormals();
 #if defined(__linux__)
     if (!atomic_load_explicit(&o->sched_known, memory_order_relaxed)) {
         struct sched_param sp;

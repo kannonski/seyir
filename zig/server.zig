@@ -314,6 +314,7 @@ pub const Server = struct {
         if (s.stream) |*x| x.start();
         if (s.marks_dir != null) s.tasks.concurrent(s.io, keepMarks, .{s}) catch log.warn("marks are not kept: no thread", .{});
         s.tasks.concurrent(s.io, freeRetired, .{s}) catch log.warn("replaced tracks are freed only on the next command: no thread", .{});
+        s.tasks.concurrent(s.io, watchSound, .{s}) catch {};
         if (s.lists != null) s.tasks.concurrent(s.io, keepHistory, .{s}) catch log.warn("no history: no thread", .{});
         if (s.config_dir) |d| s.tasks.concurrent(s.io, keepHttps, .{ s, d }) catch log.warn("no https: no thread", .{});
         s.tasks.concurrent(s.io, keepRecording, .{s}) catch log.warn("no recording: no thread", .{});
@@ -1455,6 +1456,23 @@ pub const Server = struct {
             s.engine.collect();
             s.followDecks();
             s.findSections();
+        }
+    }
+
+    /// Dropouts into the log, with whether the render was too slow for its
+    /// block or the audio thread was woken late.
+    fn watchSound(s: *Server) void {
+        var was = s.out.stats();
+        while (true) {
+            s.io.sleep(.fromSeconds(10), .awake) catch return;
+            const now = s.out.stats();
+            const n = (now.late -| was.late) + (now.underruns -| was.underruns);
+            was = now;
+            if (n == 0) continue;
+            const rt = if (s.out.sched()) |x| x.policy != 0 else true;
+            log.warn("the sound dropped out {d}× in 10 s: the render took up to {d:.0}% of its block, callbacks up to {d:.1} ms apart{s}", .{
+                n, now.max_load * 100, now.max_gap_ms, if (rt) "" else "; the audio thread has no realtime priority",
+            });
         }
     }
 

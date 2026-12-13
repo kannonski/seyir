@@ -48,6 +48,7 @@ extern fn seyir_out_close(o: *Handle) void;
 extern fn seyir_out_underruns(o: *Handle) u64;
 extern fn seyir_out_sched(o: *Handle, policy: *c_int, priority: *c_int) c_int;
 extern fn seyir_out_error(r: c_int) [*:0]const u8;
+extern fn seyir_out_flush_denormals() void;
 
 pub fn errorText(r: c_int) []const u8 {
     return std.mem.span(seyir_out_error(r));
@@ -247,3 +248,25 @@ pub const Output = struct {
         _ = o.callbacks.fetchAdd(1, .monotonic);
     }
 };
+
+test "the audio thread flushes denormals to zero" {
+    const arch = @import("builtin").cpu.arch;
+    if (!arch.isX86() and !arch.isAARCH64()) return error.SkipZigTest;
+    const T = struct {
+        fn half(flush: bool, out: *f32) void {
+            if (flush) seyir_out_flush_denormals();
+            var x: f32 = std.math.floatMin(f32);
+            var h: f32 = 0.5;
+            const vx: *volatile f32 = &x;
+            const vh: *volatile f32 = &h;
+            out.* = vx.* * vh.*;
+        }
+    };
+    var y: [2]f32 = undefined;
+    for (&y, [_]bool{ false, true }) |*v, flush| {
+        const t = try std.Thread.spawn(.{}, T.half, .{ flush, v });
+        t.join();
+    }
+    try std.testing.expect(y[0] != 0);
+    try std.testing.expectEqual(0, y[1]);
+}
