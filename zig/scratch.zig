@@ -41,6 +41,8 @@ pub const Technique = struct {
     open: []const [2]f32,
     /// Ends the track: the record is left where it stops.
     out: bool = false,
+    /// Under a hand too, its fader goes by the beat: a transformer's bursts.
+    beat: bool = false,
 
     pub fn beats(t: *const Technique) f32 {
         var n: f32 = 0;
@@ -91,6 +93,7 @@ pub const Point = struct { pos: f64, vel: f64 };
 /// A stroke's length, in beats of the scratched track: about the kick and
 /// what follows it.
 const S = 0.5;
+pub const stroke: f64 = S;
 /// A click of the fader, in beats: ~30 ms at 125 BPM.
 const g = 0.06;
 const g_fast = 0.04;
@@ -109,7 +112,7 @@ pub const library = [_]Technique{
     // The turn hidden: the push's start, the pull's end (Hansen 2002).
     .{ .name = "chirp", .moves = &.{ .{ .beats = 0.5, .to = S }, .{ .beats = 0.5, .to = 0 } }, .open = &.{ .{ 0, 0.32 }, .{ 0.68, 1 } } },
     // Slow strokes, the fader closed but for a burst on every 1/16.
-    .{ .name = "transformer", .moves = &.{ .{ .beats = 1, .to = 1, .curve = .line }, .{ .beats = 1, .to = 0, .curve = .line } }, .open = &bursts(8, 0.25, 0.12) },
+    .{ .name = "transformer", .moves = &.{ .{ .beats = 1, .to = 1, .curve = .line }, .{ .beats = 1, .to = 0, .curve = .line } }, .open = &bursts(8, 0.25, 0.12), .beat = true },
     // The fader open, clicked off once in each stroke.
     .{ .name = "flare", .moves = &.{ .{ .beats = 0.5, .to = S }, .{ .beats = 0.5, .to = 0 } }, .open = &gaps(1, &.{ 0.25, 0.75 }, g) },
     // Two clicks a stroke, three sounds each way: the orbit.
@@ -155,6 +158,159 @@ pub const library = [_]Technique{
     // The record spun back hard and let run down: the track ends.
     .{ .name = "backspin", .moves = &.{.{ .beats = 2, .to = -6, .curve = .decel }}, .open = &.{.{ 0, 2 }}, .out = true },
 };
+
+/// A technique as a hand plays it, on a controller's platter: the hand
+/// makes the strokes and seyir the fader, each stroke's as the score has it
+/// along the way, read off where the score has the record when its fader
+/// moves (`hands`).
+pub const Hand = struct {
+    strokes: [max_strokes]Stroke = undefined,
+    n: u8 = 0,
+    /// The fader goes by the beat, whatever the hand does.
+    beat: bool = false,
+    /// A shake added to the hand's strokes, as the score's: `hz` a second
+    /// by `amp` beats of track.
+    hz: f32 = 0,
+    amp: f32 = 0,
+
+    /// The first of its strokes from `from` on, round, that goes `way`
+    /// (1: into the track, -1: back).
+    pub fn next(h: *const Hand, from: u8, way: i2) u8 {
+        for (0..h.n) |k| {
+            const i: u8 = @intCast((from + k) % h.n);
+            if ((h.strokes[i].len > 0) == (way > 0)) return i;
+        }
+        return from % h.n;
+    }
+};
+
+/// One way, from a turn to the next.
+pub const Stroke = struct {
+    /// How far, in strokes (`stroke` beats of track); into the track when positive.
+    len: f32 = 0,
+    /// Where the fader is open, in shares of the way along it.
+    open: [max_marks][2]f32 = undefined,
+    opens: u8 = 0,
+    /// Clicks shut and taps open, too short to follow the hand: from their
+    /// share of the way, for their beats of the clock.
+    marks: [max_marks]Mark = undefined,
+    n_marks: u8 = 0,
+
+    pub fn isOpen(s: *const Stroke, p: f64) bool {
+        for (s.open[0..s.opens]) |o| if (p >= o[0] and p < o[1]) return true;
+        return false;
+    }
+};
+
+pub const Mark = struct { at: f32, beats: f32, open: bool };
+
+pub const max_strokes = 8;
+pub const max_marks = 12;
+/// What the fader does for less than this, in beats, is timed, not placed.
+const short = 0.08;
+
+/// Every technique's, by its index in `library`.
+pub const hands = blk: {
+    @setEvalBranchQuota(2_000_000);
+    var a: [library.len]Hand = undefined;
+    for (&library, &a) |*t, *h| h.* = handOf(t);
+    break :blk a;
+};
+
+fn handOf(t: *const Technique) Hand {
+    var h: Hand = .{ .beat = t.beat };
+    for (t.moves) |m| if (m.hz > 0) {
+        h.hz = m.hz;
+        h.amp = m.amp;
+    };
+    // Strokes: the moves joined while they go the same way.
+    var from: f32 = 0;
+    var start: f32 = 0;
+    var t0: f32 = 0;
+    var x0: f32 = 0;
+    for (t.moves, 0..) |m, i| {
+        const end = start + m.beats;
+        const final = i == t.moves.len - 1;
+        const turns = final or ((t.moves[i + 1].to - m.to) > 0) != ((m.to - from) > 0);
+        if (turns and m.to != x0) {
+            h.strokes[h.n] = strokeOf(t, t0, end, x0, m.to);
+            h.n += 1;
+            t0 = end;
+            x0 = m.to;
+        }
+        from = m.to;
+        start = end;
+    }
+    return h;
+}
+
+/// The stroke from beat `t0` to `t1` of `t`, the record from `x0` to `x1`.
+fn strokeOf(t: *const Technique, t0: f32, t1: f32, x0: f32, x1: f32) Stroke {
+    var s: Stroke = .{ .len = (x1 - x0) / S };
+    // Its stretches, at the fader's edges, and whether each is open.
+    var edges: [2 * max_marks + 2]f32 = undefined;
+    var n: usize = 0;
+    edges[n] = t0;
+    n += 1;
+    for (t.open) |o| for (o) |e| if (e > t0 and e < t1) {
+        edges[n] = e;
+        n += 1;
+    };
+    edges[n] = t1;
+    n += 1;
+    std.mem.sort(f32, edges[0..n], {}, std.sort.asc(f32));
+    // Edges a rounding apart are one.
+    var w: usize = 1;
+    for (edges[1..n]) |e| if (e - edges[w - 1] > 1e-4) {
+        edges[w] = e;
+        w += 1;
+    };
+    edges[w - 1] = t1;
+    n = w;
+    const k = n - 1;
+    var on: [2 * max_marks + 1]bool = undefined;
+    var long: [2 * max_marks + 1]bool = undefined;
+    for (0..k) |i| {
+        on[i] = t.isOpen((edges[i] + edges[i + 1]) / 2);
+        long[i] = edges[i + 1] - edges[i] >= short;
+    }
+    // A short stretch is timed against what the long ones around it have.
+    var base: [2 * max_marks + 1]bool = undefined;
+    for (0..k) |i| {
+        base[i] = on[i];
+        if (long[i]) continue;
+        var j = i;
+        while (j > 0 and !long[j]) j -= 1;
+        if (long[j]) base[i] = on[j] else {
+            j = i;
+            while (j < k - 1 and !long[j]) j += 1;
+            base[i] = if (long[j]) on[j] else on[i];
+        }
+    }
+    const share = struct {
+        fn f(tt: *const Technique, b: f32, a0: f32, a1: f32) f32 {
+            return @floatCast((tt.at(b, 0).pos - a0) / (a1 - a0));
+        }
+    }.f;
+    for (0..k) |i| if (!long[i] and on[i] != base[i]) {
+        s.marks[s.n_marks] = .{ .at = share(t, edges[i], x0, x1), .beats = edges[i + 1] - edges[i], .open = on[i] };
+        s.n_marks += 1;
+    };
+    // Open stretches, joined.
+    var i: usize = 0;
+    while (i < k) {
+        if (!base[i]) {
+            i += 1;
+            continue;
+        }
+        var j = i;
+        while (j + 1 < k and base[j + 1]) j += 1;
+        s.open[s.opens] = .{ if (i == 0) 0 else share(t, edges[i], x0, x1), if (j + 1 == k) 1 else share(t, edges[j + 1], x0, x1) };
+        s.opens += 1;
+        i = j + 1;
+    }
+    return s;
+}
 
 pub fn find(name: []const u8) ?u8 {
     for (library, 0..) |t, i| if (std.mem.eql(u8, t.name, name)) return @intCast(i);
@@ -381,4 +537,44 @@ test "a session takes the beats asked, whole techniques, and says where it is" {
     try testing.expect(locate(&s, 4) == null);
     // Too short for one: that one alone.
     try testing.expectEqual(@as(f64, 2), length(&fill(&.{find("flare2").?}, 1)));
+}
+
+test "a hand's fader, read off the scores: where the score has the record when its fader moves" {
+    const chirp = &hands[find("chirp").?];
+    try testing.expectEqual(@as(u8, 2), chirp.n);
+    try testing.expectEqual(@as(f32, 1), chirp.strokes[0].len);
+    try testing.expectEqual(@as(f32, -1), chirp.strokes[1].len);
+    // Shut over the turn: past 0.71 of the push, until 0.29 of the pull.
+    try testing.expectEqual(@as(u8, 1), chirp.strokes[0].opens);
+    try testing.expectApproxEqAbs(@as(f32, 0.713), chirp.strokes[0].open[0][1], 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 0.287), chirp.strokes[1].open[0][0], 0.01);
+    // A flare: open all along, a click shut midway each way.
+    const flare = &hands[find("flare").?];
+    for (flare.strokes[0..flare.n]) |st| {
+        try testing.expect(st.isOpen(0) and st.isOpen(0.99));
+        try testing.expectEqual(@as(u8, 1), st.n_marks);
+        try testing.expect(!st.marks[0].open and st.marks[0].at > 0.35 and st.marks[0].at < 0.5);
+    }
+    // A stab: open on the push to 0.65, shut all the way back.
+    const stab = &hands[find("stab").?];
+    try testing.expectApproxEqAbs(@as(f32, 0.655), stab.strokes[0].open[0][1], 0.01);
+    try testing.expectEqual(@as(u8, 0), stab.strokes[1].opens);
+    // A boomerang: six strokes, two taps open where the fader is shut.
+    const boom = &hands[find("boomerang").?];
+    try testing.expectEqual(@as(u8, 6), boom.n);
+    var taps: usize = 0;
+    for (boom.strokes[0..boom.n]) |st| for (st.marks[0..st.n_marks]) |m| {
+        taps += @intFromBool(m.open);
+    };
+    try testing.expectEqual(@as(usize, 2), taps);
+    // A crab: four taps at the start of each stroke.
+    const crab = &hands[find("crab").?];
+    for (crab.strokes[0..crab.n]) |st| try testing.expectEqual(@as(u8, 4), st.n_marks);
+    try testing.expect(hands[find("transformer").?].beat);
+    try testing.expectEqual(@as(f32, 20), hands[find("scribble").?].hz);
+    // Every technique a hand holds goes both ways, a stroke each to follow it.
+    for (&library, &hands) |*t, *h| if (!t.out) {
+        try testing.expect(h.n >= 2);
+        try testing.expect(h.strokes[h.next(0, 1)].len > 0 and h.strokes[h.next(0, -1)].len < 0);
+    };
 }

@@ -54,8 +54,12 @@ page it serves, on the same computer or on a phone on the same Wi-Fi.
   controller described in a JSON file in [controllers/](controllers/). On
   the Rane, SCRATCH puts up the scratch sounds and SHIFT + SCRATCH the
   techniques, paged with PARAM ◂ ▸; the pitch fader sets their velocity and
-  the bend buttons their length. Key lock holds while the motor turns the
-  record, so the pitch fader never moves the key.
+  the bend buttons their length. Hold a technique with your hand on the
+  record and seyir plays only its fader, read off its score: it cuts your
+  strokes where the record is (chirp, flares, stab), pulses on the beat
+  (transformer), or adds the shake (scribble, hydroplane). Key lock holds
+  while the motor turns the record, so the pitch fader never moves the
+  key.
 - **Keyboard**: play, cue, sync, hot cues and loops, deck A under the left
   hand and B under the right, on any layout (Settings → Controls, or `?`).
 - **Phone**: pair a phone with the code in Settings → Phones, scanned or
