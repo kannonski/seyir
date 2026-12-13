@@ -1,6 +1,6 @@
 // The plan: what gets mixed and how. A's section (`at`, a bar of the deck
 // going out), track B (the incoming deck's, or a pick not loaded yet), B's
-// section (`entry`: where B is cued, or the pick's chosen one) and the
+// section (`entry`: where B is parked, or the pick's chosen one) and the
 // transition (kind and length). The engine runs it once armed (zig/plan.zig).
 import type { DeckId, PlanKind } from './protocol';
 import { DECKS, other } from './protocol';
@@ -70,11 +70,12 @@ export type Shown = {
   inOk: boolean;
 };
 
-/** The bar deck `d` is cued on, if loaded and gridded. */
+/** The bar deck `d` comes in on, if loaded and gridded: where it is parked, or cued while it plays. */
 export function cueBar(d: DeckId): number | null {
   const k = S()?.decks[d], t = decks[d];
-  if (!k?.loaded || !t?.gridOk || k.cue_secs == null) return null;
-  const b = beatAt(t, k.cue_secs);
+  const secs = k?.playing ? k.cue_secs : k?.position_secs;
+  if (!k?.loaded || !t?.gridOk || secs == null) return null;
+  const b = beatAt(t, secs);
   return b == null ? null : Math.max(1, Math.round(barOf(t, b)));
 }
 
@@ -139,13 +140,15 @@ onState((s) => {
   const p = s.plan;
   if (p) {
     const to = p.to, out = other(to), A = decks[out], B = decks[to];
-    const key = planKey(p.kind, p.transition, to, p.entry, p.beats, p.session);
+    // The engine has the techniques sent repeated to take up the plan's beats.
+    const session = p.session && p.session.every((n, i) => n === PL.session[i % PL.session.length]) ? PL.session : p.session;
+    const key = planKey(p.kind, p.transition, to, p.entry, p.beats, session);
     if (!PL.pend) PL.pick = null;
     if (key !== sent && performance.now() - sentAt > 400 && A?.gridOk && B?.gridOk) {
       PL.out = out;
       PL.kind = p.kind;
       PL.tr = p.transition;
-      if (p.session?.length) PL.session = p.session;
+      if (session?.length) PL.session = session;
       PL.len = p.kind === 'cut' ? 0 : p.beats / 4;
       PL.entry = Math.round(barOf(B, p.entry));
       PL.follow = p.at == null;

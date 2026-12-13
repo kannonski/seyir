@@ -1377,9 +1377,9 @@ pub const Proc = struct {
                     .rate = @floatCast(rate),
                 };
             } else {
-                // Stopped, or a sound with no beats of its own: from its cue
-                // point, and back there once let go.
-                const c = @min(t.marks.cue.load(.monotonic), @as(u64, t.frames) << fp_shift);
+                // Stopped: from where it is, and back there once let go; a
+                // sound with no beats of its own, from its cue point.
+                const c = if (g != null and !p.playing[d]) p.heads[d] else @min(t.marks.cue.load(.monotonic), @as(u64, t.frames) << fp_shift);
                 p.jump(d, c);
                 const at = frameOf(c);
                 p.scr[d] = .{
@@ -4876,17 +4876,24 @@ test "a scratch technique held scratches the beat it came in while the deck's ti
     try std.testing.expect(proc.scr[0] == null);
     try std.testing.expectApproxEqAbs(t.grid.at(ghost), gridBeat(proc, 0), 0.05);
     try std.testing.expect(proc.playing[0]);
-    // A stopped deck's is scratched from where it is, and stays stopped;
-    // at half the length, half as far.
+    // A stopped deck's is scratched from where it is, not from its cue,
+    // and stays stopped; at half the length, half as far.
+    const parked = proc.tracks[1].?.beatGrid().frameAt(8);
+    proc.jump(1, fixed(parked));
     e.decks[1].scr_length.store(0.5, .monotonic);
     e.decks[1].scratch.store(scratch.find("chirp").?, .monotonic);
     proc.render(&e, &y, 2);
     const s1 = proc.scr[1].?;
     try std.testing.expect(s1.ghost == null);
+    try std.testing.expectApproxEqAbs(parked, s1.cue, 1);
     try std.testing.expectEqual(@as(f64, 0.5), s1.size);
     for (0..40) |_| proc.render(&e, &y, 2);
     try std.testing.expect(!proc.playing[1]);
     try std.testing.expect(proc.place(1) >= s1.cue - 1 and proc.place(1) < s1.cue + 0.3 * s1.fpb);
+    // Let go: back where it was parked.
+    e.decks[1].scratch.store(scratch.none, .monotonic);
+    proc.render(&e, &y, 2);
+    try std.testing.expectApproxEqAbs(parked, proc.place(1), 1);
 }
 
 /// A second of a tone at 44.1 kHz, as a track.

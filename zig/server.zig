@@ -3,6 +3,7 @@
 //! Only the page on this computer and the phones paired with it may use
 //! these; anyone else on the network gets the page and the pairing (guard.zig):
 //!
+//!   POST /api/quit      seyir stops (its own computer's page only)
 //!   GET  /api/pair      {"paired", "desk"}: whether this browser may
 //!   POST /api/pair      {"code"}: the code Settings → Phones shows; paired,
 //!                       a cookie holds its token
@@ -215,6 +216,8 @@ pub const Server = struct {
     plan_lock: Io.Mutex = .init,
     /// Another library was picked: `serve` returns for seyir to start again.
     restart: std.atomic.Value(bool) = .init(false),
+    /// Quit from a page: `serve` returns, and seyir with it.
+    quitting: std.atomic.Value(bool) = .init(false),
 
     const Secs = struct {
         /// The track looked at; 0 for none.
@@ -322,7 +325,7 @@ pub const Server = struct {
                 error.ConnectionAborted, error.ProtocolFailure => continue,
                 else => return err,
             };
-            if (s.restart.load(.acquire)) return stream.close(s.io);
+            if (s.restart.load(.acquire) or s.quitting.load(.acquire)) return stream.close(s.io);
             s.tasks.concurrent(s.io, connection, .{ s, stream }) catch {
                 log.warn("no thread for a new connection", .{});
                 stream.close(s.io);
@@ -455,6 +458,10 @@ pub const Server = struct {
                 if (post) return s.pairPhone(req, who, from.agent, secure);
             }
             if (who == .none) return refuse(req, .unauthorized, "not paired: Settings → Phones on seyir");
+            if (eql(path, "/api/quit") and post) {
+                if (who != .desk) return refuse(req, .forbidden, "seyir is quit on its own computer");
+                return s.quit(req);
+            }
             if (eql(path, "/api/phones")) {
                 if (who != .desk) return refuse(req, .forbidden, "phones are paired on seyir's own computer");
                 if (get) return s.phonesGet(req);
@@ -791,7 +798,7 @@ pub const Server = struct {
     fn session(names: []const []const u8, beats: f64) !seyir.scratch.Session {
         var ids: [seyir.scratch.max_session]u8 = undefined;
         if (names.len == 0 or names.len > ids.len) return error.BadSession;
-        for (names, &ids) |n, *id| {
+        for (names, ids[0..names.len]) |n, *id| {
             id.* = seyir.scratch.find(n) orelse return error.NoSuchTechnique;
             if (seyir.scratch.library[id.*].out) return error.BadSession;
         }
@@ -2430,6 +2437,16 @@ pub const Server = struct {
         if (self.connect(s.io, .{ .mode = .stream })) |x| x.close(s.io) else |_| {}
     }
 
+    /// Stops seyir as the menu bar's Quit does, from a page.
+    fn quit(s: *Server, req: *Request) !void {
+        log.info("quit from a page", .{});
+        s.quitting.store(true, .release);
+        try respondJson(req, "{}");
+        // Wakes `serve` from its accept.
+        const self: Io.net.IpAddress = .{ .ip4 = .loopback(s.port) };
+        if (self.connect(s.io, .{ .mode = .stream })) |x| x.close(s.io) else |_| {}
+    }
+
     fn styles(s: *Server, req: *Request) !void {
         const lib = s.library orelse return text(req, .not_found, "no library");
         var out: Io.Writer.Allocating = .init(s.gpa);
@@ -3036,6 +3053,12 @@ test writeJson {
     const v: struct { a: f32, b: f32, c: []const f32, s: []const u8 } = .{ .a = 0.1, .b = -std.math.inf(f32), .c = &.{ 1.5, std.math.nan(f32) }, .s = "x\"" };
     try writeJson(&w, v);
     try std.testing.expectEqualStrings("{\"a\":0.1,\"b\":null,\"c\":[1.5,null],\"s\":\"x\\\"\"}", w.buffered());
+}
+
+test "a scratch transition takes the techniques named, in turn" {
+    const s = try Server.session(&.{ "baby", "chirp", "clover" }, 8);
+    for ([_][]const u8{ "baby", "chirp", "clover" }, s[0..3]) |n, i| try std.testing.expectEqual(seyir.scratch.find(n).?, i);
+    try std.testing.expectError(error.NoSuchTechnique, Server.session(&.{ "baby", "nope" }, 8));
 }
 
 test {
