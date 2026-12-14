@@ -29,6 +29,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/onnx.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet.zig"), .target = target, .imports = &.{.{ .name = "seyir", .module = seyir }} }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet_ort.zig"), .target = target, .imports = &.{.{ .name = "seyir", .module = seyir }} }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/lite.zig"), .target = target, .imports = &.{.{ .name = "seyir", .module = seyir }} }) })).step);
 
     const fast = fastModule(b, target);
     const bench = b.addExecutable(.{
@@ -74,6 +75,20 @@ pub fn build(b: *std.Build) void {
     run_host.addPassthruArgs();
     b.step("run", "Run the engine host: zig build run -- [options]").dependOn(&run_host.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_mod })).step);
+
+    // How fast the CPU stem model runs here, nothing else needed.
+    {
+        const fft_mod = b.createModule(.{ .root_source_file = b.path("zig/fft_root.zig"), .target = target, .optimize = .ReleaseFast });
+        addPffft(b, fft_mod);
+        const lite_bench = b.addExecutable(.{ .name = "seyir-lite-bench", .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/stems/lite_bench.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .strip = true,
+            .imports = &.{.{ .name = "seyir", .module = fft_mod }},
+        }) });
+        b.step("lite-bench", "Build seyir-lite-bench: the CPU stem model's speed on one core").dependOn(&b.addInstallArtifact(lite_bench, .{}).step);
+    }
 
     // The analysis tools: on MLX (Apple's GPU, the CPU on Linux, or NVIDIA's
     // GPU with an mlx-c built for CUDA) and on ONNX Runtime everywhere

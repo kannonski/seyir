@@ -13,6 +13,7 @@ const store = @import("store.zig");
 const ort = @import("ort.zig");
 const engine = @import("engine.zig");
 const scnet_ort = @import("scnet_ort.zig");
+const lite = @import("lite.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 
@@ -50,6 +51,10 @@ const usage =
     \\                   here the first time (kept in ~/.cache/seyir/stems-engine
     \\                   until seyir-stems changes)
     \\  --calibrate      no FILE: time the engines again (or only --backend B)
+    \\  --lite           the CPU stem model (train/lite.py), one thread: its
+    \\                   weights lite.safetensors in ~/.cache/seyir, or
+    \\                   --weights; auto takes it where SCNet's engine is the
+    \\                   CPU
     \\
 ;
 
@@ -71,6 +76,7 @@ pub fn main(init: std.process.Init) !void {
     var backend: Backend = .auto;
     var onnx: ?[]const u8 = null;
     var threads: u32 = 0;
+    var use_lite = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -94,6 +100,8 @@ pub fn main(init: std.process.Init) !void {
             calibrate = true;
         } else if (eql(a, "--engine")) {
             which = true;
+        } else if (eql(a, "--lite")) {
+            use_lite = true;
         } else if (eql(a, "--backend")) {
             backend = std.meta.stringToEnum(Backend, try value(args, &i)) orelse return usageError();
         } else if (eql(a, "--onnx")) {
@@ -122,6 +130,12 @@ pub fn main(init: std.process.Init) !void {
         .dtype = run.dtype,
     };
     defer engines.deinit();
+    // Where SCNet would split on the CPU, the CPU stem model does, if its weights are here.
+    if (!use_lite and backend == .auto and weights == null and !calibrate) {
+        const pick = engines.kept() orelse try engines.time(.auto);
+        if (engine.onCpu(pick.backend)) use_lite = litePath(io, arena, engines.home) != null;
+    }
+    if (use_lite) return runLite(gpa, io, w, arena, engines.home, weights, path, serving, run.out_dir, run.opts.overlap);
     if (calibrate or which) {
         const pick = (if (which and backend == .auto) engines.kept() else null) orelse try engines.time(backend);
         try w.print("engine {t}, {d:.0} ms a segment, {d:.1}x real time{s}\n", .{ pick.backend, pick.each * 1000, pick.speed(run.opts.overlap), if (engine.onCpu(pick.backend)) ", on the CPU" else "" });
@@ -168,6 +182,48 @@ pub fn main(init: std.process.Init) !void {
     try w.print("decode {d:.2} s, load {d:.2} s, warm-up {d:.2} s, separate and write {d:.2} s ({d:.0}x real time)\n", .{ secs(t0, t1), t.load, t.warm_up, t.separate, dur / t.separate });
     try w.print("peak GPU memory {d} MB, stems in {s}/\n", .{ mlx.peakMemory() >> 20, run.out_dir });
     try w.flush();
+}
+
+const lite_file = "lite.safetensors";
+
+/// The CPU stem model's weights, built in or in ~/.cache/seyir.
+fn litePath(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?[]const u8 {
+    if (store.embedded(lite_file) != null) return store.builtin ++ lite_file;
+    const p = std.fmt.allocPrint(arena, "{s}/.cache/seyir/{s}", .{ home orelse return null, lite_file }) catch return null;
+    Io.Dir.cwd().access(io, p, .{}) catch return null;
+    return p;
+}
+
+/// The CPU stem model: a file split, served, or timed.
+fn runLite(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, arena: std.mem.Allocator, home: ?[]const u8, weights: ?[]const u8, path: ?[]const u8, serving: bool, out_dir: []const u8, overlap: f32) !void {
+    const p = weights orelse litePath(io, arena, home) orelse {
+        std.debug.print("No CPU stem model: train/README.md makes ~/.cache/seyir/{s}\n", .{lite_file});
+        return error.NoWeights;
+    };
+    const model = try lite.Model.load(gpa, io, p, scnet.segment);
+    defer model.deinit();
+    const On = struct {
+        fn run(ptr: *anyopaque, input: []const f32, out: []f32) anyerror!void {
+            const m: *lite.Model = @ptrCast(@alignCast(ptr));
+            m.run(input, out);
+        }
+    };
+    const seg: scnet.Segments = .{ .ptr = model, .run = On.run };
+    if (serving) return serve.run(gpa, io, .{ .ort = seg }, overlap);
+    if (path == null) {
+        const each = try perSegment(gpa, io, seg);
+        const speed = (1 - overlap) * @as(f64, scnet.segment) / scnet.sample_rate / each;
+        try w.print("engine lite, {d:.0} ms a segment, {d:.1}x real time, on the CPU\n", .{ each * 1000, speed });
+        return w.flush();
+    }
+    const stereo = try decodeStereo44k(gpa, io, path.?);
+    defer gpa.free(stereo);
+    const t0 = Io.Timestamp.now(io, .awake);
+    try writeStems(gpa, io, out_dir, stereo, seg, 0, overlap);
+    const dur = @as(f64, @floatFromInt(stereo.len / 2)) / scnet.sample_rate;
+    const t = secs(t0, Io.Timestamp.now(io, .awake));
+    try w.print("{s}: {d:.1} s of audio on the CPU stem model, separate and write {d:.2} s ({d:.1}x real time), stems in {s}/\n", .{ path.?, dur, t, dur / t, out_dir });
+    return w.flush();
 }
 
 /// The checkpoint in ~/.cache/seyir, or how to get it.
