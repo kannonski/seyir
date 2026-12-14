@@ -13,8 +13,14 @@
 #include <CoreAudio/CoreAudio.h>
 #endif
 #if defined(__linux__)
+#include <dlfcn.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdint.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
 #endif
 #if defined(__x86_64__) || defined(__i386__)
 #include <xmmintrin.h>
@@ -53,8 +59,9 @@ typedef struct {
     int verbose;
     atomic_uint_fast64_t underruns;
     atomic_int sched_known;
-    int sched_policy;
-    int sched_priority;
+    atomic_int sched_policy;
+    atomic_int sched_priority;
+    int tid;
 } seyir_out;
 
 static void on_log(void* user, ma_uint32 level, const char* msg) {
@@ -89,8 +96,13 @@ static void on_data(ma_device* dev, void* output, const void* input, ma_uint32 f
     seyir_out_flush_denormals();
 #if defined(__linux__)
     if (!atomic_load_explicit(&o->sched_known, memory_order_relaxed)) {
+        int policy;
         struct sched_param sp;
-        if (pthread_getschedparam(pthread_self(), &o->sched_policy, &sp) == 0) o->sched_priority = sp.sched_priority;
+        if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0) {
+            atomic_store_explicit(&o->sched_policy, policy, memory_order_relaxed);
+            atomic_store_explicit(&o->sched_priority, sp.sched_priority, memory_order_relaxed);
+        }
+        o->tid = (int)syscall(SYS_gettid);
         atomic_store_explicit(&o->sched_known, 1, memory_order_release);
     }
 #endif
@@ -213,7 +225,60 @@ void seyir_out_info_get(seyir_out* o, seyir_out_info* info) {
     info->periods = o->dev.playback.internalPeriods;
 }
 
-int seyir_out_start(seyir_out* o) { return ma_device_start(&o->dev); }
+#if defined(__linux__)
+typedef struct sd_bus sd_bus;
+
+// Realtime priority for thread `tid` from rtkit, which desktop Linux runs for
+// PipeWire: without rtprio in the user's limits, miniaudio's own ask fails.
+static int rtkit(int tid, int* priority) {
+    void* h = dlopen("libsystemd.so.0", RTLD_NOW | RTLD_LOCAL); // left open: libsystemd does not unload cleanly
+    if (!h) return 0;
+    int (*open_system)(sd_bus**) = (int (*)(sd_bus**))dlsym(h, "sd_bus_open_system");
+    int (*get)(sd_bus*, const char*, const char*, const char*, const char*, void*, char, void*) =
+        (int (*)(sd_bus*, const char*, const char*, const char*, const char*, void*, char, void*))dlsym(h, "sd_bus_get_property_trivial");
+    int (*call)(sd_bus*, const char*, const char*, const char*, const char*, void*, void**, const char*, ...) =
+        (int (*)(sd_bus*, const char*, const char*, const char*, const char*, void*, void**, const char*, ...))dlsym(h, "sd_bus_call_method");
+    sd_bus* (*unref)(sd_bus*) = (sd_bus * (*)(sd_bus*)) dlsym(h, "sd_bus_flush_close_unref");
+    sd_bus* bus = NULL;
+    if (!open_system || !get || !call || !unref || open_system(&bus) < 0) return 0;
+    const char* rk = "org.freedesktop.RealtimeKit1";
+    const char* path = "/org/freedesktop/RealtimeKit1";
+    int32_t prio = 0;
+    int64_t usec = 0;
+    int ok = 0;
+    if (get(bus, rk, path, rk, "MaxRealtimePriority", NULL, 'i', &prio) >= 0 && prio > 0 &&
+        get(bus, rk, path, rk, "RTTimeUSecMax", NULL, 'x', &usec) >= 0 && usec > 0) {
+        // rtkit serves only a process capped in realtime CPU time; the audio
+        // thread blocks every period, far below the cap.
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_RTTIME, &rl) == 0) {
+            if (rl.rlim_max == RLIM_INFINITY || rl.rlim_max > (rlim_t)usec) rl.rlim_max = (rlim_t)usec;
+            if (rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur > rl.rlim_max) rl.rlim_cur = rl.rlim_max;
+            ok = setrlimit(RLIMIT_RTTIME, &rl) == 0 &&
+                 call(bus, rk, path, rk, "MakeThreadRealtime", NULL, NULL, "tu", (uint64_t)tid, (uint32_t)prio) >= 0;
+        }
+    }
+    unref(bus);
+    if (ok) *priority = prio;
+    return ok;
+}
+#endif
+
+int seyir_out_start(seyir_out* o) {
+    ma_result r = ma_device_start(&o->dev);
+#if defined(__linux__)
+    // rtkit from here, not the audio thread: its D-Bus round trips block.
+    for (int i = 0; r == MA_SUCCESS && i < 1000 && !atomic_load_explicit(&o->sched_known, memory_order_acquire); i++)
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
+    int prio;
+    if (atomic_load_explicit(&o->sched_known, memory_order_acquire) &&
+        atomic_load_explicit(&o->sched_policy, memory_order_relaxed) == SCHED_OTHER && rtkit(o->tid, &prio)) {
+        atomic_store_explicit(&o->sched_priority, prio, memory_order_relaxed);
+        atomic_store_explicit(&o->sched_policy, SCHED_RR, memory_order_relaxed);
+    }
+#endif
+    return r;
+}
 
 void seyir_out_close(seyir_out* o) {
     ma_device_uninit(&o->dev);
@@ -226,8 +291,8 @@ ma_uint64 seyir_out_underruns(seyir_out* o) { return atomic_load_explicit(&o->un
 // 1 with the audio thread's policy and priority once known (Linux only).
 int seyir_out_sched(seyir_out* o, int* policy, int* priority) {
     if (!atomic_load_explicit(&o->sched_known, memory_order_acquire)) return 0;
-    *policy = o->sched_policy;
-    *priority = o->sched_priority;
+    *policy = atomic_load_explicit(&o->sched_policy, memory_order_relaxed);
+    *priority = atomic_load_explicit(&o->sched_priority, memory_order_relaxed);
     return 1;
 }
 
