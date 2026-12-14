@@ -2,7 +2,8 @@
 
 seyir's own code is under the MIT licence (LICENSE). It builds on the work
 below, each under its own licence. Libraries are fetched by `zig build` from
-`build.zig.zon`; model weights are not in this repository.
+`build.zig.zon`; other projects' model weights are not in this repository.
+seyir's own weights are, under their own licence (below).
 
 ## Libraries built in
 
@@ -35,7 +36,7 @@ seyir with a modified copy.
 | [S-KEY](https://github.com/deezer/skey), © 2019-present Deezer SA | `zig/keynet.zig` (the ChromaNet architecture) | MIT |
 | [nnAudio](https://github.com/KinWaiCheuk/nnAudio), © 2019 KinWaiCheuk | `zig/keynet.zig` (constant-Q transform) | MIT |
 | [torchaudio](https://github.com/pytorch/audio), © 2017 Facebook Inc. | `zig/stems/beatthis.zig`, `zig/keynet.zig` (spectrogram, resampling) | BSD-2-Clause |
-| [madmom](https://github.com/CPJKU/madmom), © Department of Computational Perception, JKU Linz | `zig/stems/allin1.zig` (log filterbank); its models are not used | BSD-2-Clause (code) |
+| [madmom](https://github.com/CPJKU/madmom), © Department of Computational Perception, JKU Linz | `zig/stems/allin1.zig` (log filterbank); its key model taught `zig/keynet.bin` (below), and none of its models ship | BSD-2-Clause (code), CC BY-NC-SA 4.0 (models) |
 | [Beat This!](https://github.com/CPJKU/beat_this), © 2024 Institute of Computational Perception, JKU Linz | `zig/stems/beatthis.zig` | MIT |
 | [All-In-One](https://github.com/mir-aidj/all-in-one), © 2023 Taejun Kim | `zig/stems/allin1.zig` | MIT |
 | [Music Source Separation Training](https://github.com/ZFTurbo/Music-Source-Separation-Training), © 2024 Roman Solovyev, and [SCNet](https://github.com/starrytong/SCNet), © 2024 starrytong | `zig/stems/scnet.zig` | MIT |
@@ -54,6 +55,23 @@ seyir with a modified copy.
 The MAEST and Essentia models give seyir its styles, moods and labels. A
 build that ships them may be shared for free, not sold; MTG offers a
 licence for commercial use.
+
+## seyir's own weights (in this repository)
+
+| Weights | Licence | What it allows |
+|---|---|---|
+| `zig/keynet.bin`, the key detector's 47 k parameters | CC BY-NC-SA 4.0 | non-commercial use, with credit, derivatives under the same licence |
+| `zig/sound64.bin`, the 64 axes a track's sound is kept on | CC BY-NC-SA 4.0 | the same |
+
+seyir trained the key detector: distilled from three key detectors (S-KEY's
+weights, MIT; madmom's key model, CC BY-NC-SA 4.0; seyir's earlier weights)
+on 4,323 unlabelled tracks, with the labels of GiantSteps MTG Key. As
+madmom's model is one of its teachers, it carries that licence, not MIT;
+weights trained without it could be MIT.
+
+The sound axes are the principal axes of MAEST's embeddings (CC BY-NC-SA
+4.0) over 3,077 reference tracks, with their mean and spread, so they carry
+MAEST's licence too; they go with the styles if MAEST is ever replaced.
 
 ## Licence texts
 
