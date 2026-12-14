@@ -61,6 +61,10 @@ jobs:
       - name: Runs
         run: |
           zig-out/bundle/seyir --help 2>&1 | grep '^usage: seyir'
+          # A model on the CPU, through OpenBLAS: the beats of 8 s of clicks.
+          python3 -c "import wave; w = wave.open('/tmp/clicks.wav', 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(44100); w.writeframes(b''.join((b'\x20\x4e' if i % 22050 < 200 else b'\0\0') for i in range(44100 * 8)))"
+          timeout 900 zig-out/bundle/seyir beats --out /tmp/clicks.beats /tmp/clicks.wav
+          test -s /tmp/clicks.beats
       - name: Package
         run: |
           v="${GITHUB_REF_NAME#v}"

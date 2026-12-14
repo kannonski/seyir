@@ -53,10 +53,13 @@ static void coretype(void) {
 }
 
 #if defined(SEYIR_BLAS_STATIC)
-// Before OpenBLAS's own constructor reads them.
+void gotoblas_init(void);
+
+// Ubuntu's x86-64 OpenBLAS puts gotoblas_init in .ctors, which nothing runs once Zig links it.
 __attribute__((constructor(101))) static void early(void) {
   coretype();
   setenv("OPENBLAS_NUM_THREADS", "1", 0);
+  gotoblas_init();
 }
 #else
 static void load(void) {
