@@ -12,7 +12,8 @@ more on one core of a laptop Ryzen.
 
 | Step | |
 |---|---|
-| `uv run train/teacher.py` | each library track split by `seyir-stems` on the GPU, kept as float16 in `~/.cache/seyir/distill` (64 GB for 27 h of music) |
+| `uv run train/teacher.py` | each library track split by `seyir-stems` on the GPU, kept as four 16-bit FLACs a track in `~/.cache/seyir/distill` (0.8 GB an hour of music) |
+| `uv run train/fma.py` | openly licensed tracks for it (CC0, public domain, CC BY, CC BY-SA) from the Free Music Archive dataset, in `~/.cache/seyir/fma`: 3000 tracks, 202 h (`--tracks`); then `teacher.py ~/.cache/seyir/fma/tracks.tsv OUT` |
 | `uv run train/musdb.py` | MUSDB18-HQ's training tracks, their real stems, in the same form in `~/.cache/seyir/musdb-train` (its test tracks stay out) |
 | `uv run train/train.py OUT --depth 4 --mult 4 --hidden 384 --ratio --extra ~/.cache/seyir/musdb-train --steps 40000` | the model trained on the GPU with MLX, half its draws from each; every 16th library track held out, SDR against the teacher on them at each checkpoint |
 | `uv run train/evaluate.py OUT/best.safetensors` | SDR on MUSDB18-HQ's test set, as MSST measures it (`--teacher`: SCNet Roformer's) |

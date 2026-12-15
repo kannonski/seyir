@@ -3,11 +3,12 @@
 # dependencies = ["numpy", "soundfile"]
 # ///
 """The student's training set: each library track split by seyir-stems (the
-teacher, SCNet Roformer on the GPU), kept as one float16 array a track,
-(frames, 8): drums, bass, other, vocals, each L and R. The mix is their sum.
+teacher, SCNet Roformer on the GPU), kept as a folder a track of four 16-bit
+FLACs: drums, bass, other, vocals. The mix is their sum.
 
-usage: uv run train/teacher.py [LIBRARY_TSV] [OUT_DIR]
-       (defaults: ~/.cache/seyir/library.tsv, ~/.cache/seyir/distill)
+usage: uv run train/teacher.py [TSV] [OUT_DIR]
+       (TSV: the file in its fourth column, as seyir's library.tsv or fma.py's
+       tracks.tsv; defaults: ~/.cache/seyir/library.tsv, ~/.cache/seyir/distill)
 Tracks already in OUT_DIR are skipped, so it can be stopped and run again.
 """
 import hashlib, os, shutil, subprocess, sys, tempfile, time
@@ -37,12 +38,13 @@ def main():
             if r.returncode != 0:
                 print(f"skip {p}: {r.stderr.strip()[-200:]}", flush=True)
                 continue
-            x = [sf.read(f"{tmp}/{s}.wav", dtype="float32")[0] for s in SOURCES]
-            a = np.concatenate(x, axis=1).astype(np.float16)
-            np.save(os.path.join(out, name + ".npy"), a)
+            os.makedirs(os.path.join(out, name), exist_ok=True)
+            for s in SOURCES:
+                x, sr = sf.read(f"{tmp}/{s}.wav", dtype="float32")
+                sf.write(os.path.join(out, name, s + ".flac"), np.clip(x, -1, 32767 / 32768), sr, subtype="PCM_16")
             with open(index, "a") as f:
-                f.write(f"{name}\t{len(a)}\t{p}\n")
-            print(f"{i + 1}/{len(paths)} {len(a) / 44100:.0f} s {time.time() - t0:.0f} s in", flush=True)
+                f.write(f"{name}\t{len(x)}\t{p}\n")
+            print(f"{i + 1}/{len(paths)} {len(x) / sr:.0f} s {time.time() - t0:.0f} s in", flush=True)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

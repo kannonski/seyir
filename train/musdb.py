@@ -2,9 +2,9 @@
 # requires-python = ">=3.11,<3.14"
 # dependencies = ["numpy", "soundfile"]
 # ///
-"""MUSDB18-HQ's training tracks in teacher.py's form: one float16 array a
-track, (frames, 8): drums, bass, other, vocals, each L and R; their real
-stems, no teacher. Its test tracks stay out, for evaluate.py.
+"""MUSDB18-HQ's training tracks for train.py: one float16 array a track,
+(frames, 8): drums, bass, other, vocals, each L and R; their real stems, no
+teacher. Its test tracks stay out, for evaluate.py.
 
 usage: uv run train/musdb.py [OUT_DIR]   (default ~/.cache/seyir/musdb-train)
        (MUSDB18-HQ unzipped in ~/.cache/seyir/musdb18hq)

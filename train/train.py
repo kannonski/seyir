@@ -1,43 +1,80 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["mlx", "numpy"]
+# dependencies = ["mlx", "numpy", "soundfile"]
 # ///
 """Trains the CPU stem model (lite.py) on the teacher's stems (teacher.py), on
 the GPU with MLX. Every 16th track is held out: SDR against the teacher on
 them is printed with each checkpoint.
 
 usage: uv run train/train.py OUT_DIR [--steps N] [--batch N] [--dim N] ...
-       (the data: ~/.cache/seyir/distill; --resume picks up OUT_DIR/last)
+       (the data: ~/.cache/seyir/distill or --data; --resume picks up OUT_DIR/last)
 """
 import argparse, json, os, queue, sys, threading, time
 import numpy as np
 import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
+import soundfile as sf
 from mlx.utils import tree_flatten
 
 sys.path.insert(0, os.path.dirname(__file__))
 import lite
 
 DATA = os.path.expanduser("~/.cache/seyir/distill")
+SOURCES = ["drums", "bass", "other", "vocals"]
+
+
+class Npy:
+    """A track as one float16 array, (frames, 8): musdb.py's, and teacher.py's before FLAC."""
+
+    def __init__(self, path):
+        self.a = np.load(path, mmap_mode="r")
+
+    def __len__(self):
+        return len(self.a)
+
+    def read(self, off, n, stem=None):
+        x = self.a[off : off + n] if stem is None else self.a[off : off + n, 2 * stem : 2 * stem + 2]
+        return np.asarray(x, np.float32)
+
+    def every(self, step):
+        return np.asarray(self.a[::step], np.float32)
+
+
+class Flac:
+    """A track as teacher.py keeps it: a folder of four stereo FLACs."""
+
+    def __init__(self, folder):
+        self.files = [f"{folder}/{s}.flac" for s in SOURCES]
+        self.n = sf.info(self.files[0]).frames
+
+    def __len__(self):
+        return self.n
+
+    def read(self, off, n, stem=None):
+        files = self.files if stem is None else [self.files[stem]]
+        return np.concatenate([sf.read(f, start=off, stop=min(off + n, self.n), dtype="float32", always_2d=True)[0] for f in files], axis=1)
+
+    def every(self, step):
+        return np.concatenate([np.concatenate([b[::step] for b in sf.blocks(f, blocksize=step * 4096, dtype="float32", always_2d=True)]) for f in self.files], axis=1)
 
 
 class Tracks:
-    """The teacher's stems, (frames, 8) float16: drums, bass, other, vocals;
-    and the seconds of each where the vocals are over 5% of the mix."""
+    """The teacher's stems (drums, bass, other, vocals), and the seconds of
+    each track where the vocals are over 5% of the mix."""
 
-    def __init__(self, held_out, extra=None, share=0.5):
+    def __init__(self, data, held_out, extra=None, share=0.5):
         """`extra`: a folder of the same kind (musdb.py's), all of it trained
         on, `share` of the draws."""
-        names = sorted(l.split("\t")[0] for l in open(f"{DATA}/index.tsv"))
-        files = [f"{DATA}/{n}" for i, n in enumerate(names) if (i % 16 == 0) == held_out]
+        names = sorted(l.split("\t")[0] for l in open(f"{data}/index.tsv"))
+        files = [f"{data}/{n}" for i, n in enumerate(names) if (i % 16 == 0) == held_out]
         group = [0] * len(files)
         if extra and not held_out:
             more = sorted(l.split("\t")[0] for l in open(f"{extra}/index.tsv"))
             files += [f"{extra}/{n}" for n in more]
             group += [1] * len(more)
         self.names = [os.path.basename(f) for f in files]
-        self.arrays = [np.load(f"{f}.npy", mmap_mode="r") for f in files]
+        self.arrays = [Flac(f) if os.path.isdir(f) else Npy(f"{f}.npy") for f in files]
         self.sung = [sung(f, a) for f, a in zip(files, self.arrays)]
         self.p = draws([len(a) for a in self.arrays], group, share)
         self.p_sung = draws([len(x) for x in self.sung], group, share)
@@ -59,7 +96,7 @@ def sung(file, a):
     path = f"{file}.sung.npy"
     if os.path.exists(path):
         return np.load(path)
-    x = np.asarray(a[::441], np.float32).reshape(-1, 4, 2)
+    x = a.every(441).reshape(-1, 4, 2)
     w = len(x) // 100 * 100
     vox = (x[:w, 3] ** 2).sum(-1).reshape(-1, 100).sum(1)
     mix = (x[:w].sum(1) ** 2).sum(-1).reshape(-1, 100).sum(1)
@@ -80,11 +117,11 @@ def crop(tracks, rng, seg, stem, sung=False):
         i = rng.choice(len(tracks.arrays), p=tracks.p)
         a = tracks.arrays[i]
         off = rng.integers(0, max(len(a) - seg, 1))
-    x = np.asarray(a[off : off + seg], np.float32)
+    x = a.read(off, seg, stem)
     if len(x) < seg:
         x = np.pad(x, ((0, seg - len(x)), (0, 0)))
-    x = x.reshape(seg, 4, 2).transpose(1, 2, 0)
-    return x if stem is None else x[stem]
+    x = x.reshape(seg, -1, 2).transpose(1, 2, 0)
+    return x if stem is None else x[0]
 
 
 def example(tracks, rng, seg):
@@ -140,7 +177,7 @@ def validate(model, tracks, seconds=20, segment=6.0):
     for a in tracks.arrays:
         for at in (0.25, 0.5, 0.75):
             off = int((len(a) - seg) * at)
-            x = np.asarray(a[off : off + seg], np.float32).reshape(-1, 4, 2).transpose(1, 2, 0)
+            x = a.read(off, seg).reshape(-1, 4, 2).transpose(1, 2, 0)
             mix = x.sum(0)
             y = lite.separate(model, mix, seconds=segment)
             est = {"drums": y[0], "bass": y[1], "vocals": y[2], "other": mix - y.sum(0)}
@@ -166,6 +203,7 @@ def main():
     ap.add_argument("--mult", type=int, default=2)
     ap.add_argument("--hidden", type=int, default=128)
     ap.add_argument("--ratio", action="store_true", help="masks sharing each bin among the four sources")
+    ap.add_argument("--data", default=DATA, help="the teacher's tracks: teacher.py's folder, or one whose index.tsv keeps only some")
     ap.add_argument("--extra", help="more tracks in teacher.py's form, all trained on (musdb.py)")
     ap.add_argument("--share", type=float, default=0.5, help="of the draws from --extra")
     ap.add_argument("--bf16", action="store_true")
@@ -202,7 +240,7 @@ def main():
         return loss, norm
 
     step = mx.compile(step, inputs=state, outputs=state)
-    train, held = Tracks(False, a.extra, a.share), Tracks(True)
+    train, held = Tracks(a.data, False, a.extra, a.share), Tracks(a.data, True)
     print(f"{len(train.names)} tracks to train on, {len(held.names)} held out", flush=True)
     data = batches(train, a.batch, int(a.seconds * lite.SR), a.seed)
     best = json.load(open(f"{a.out}/best.json"))["sdr"] if os.path.exists(f"{a.out}/best.json") else -99
