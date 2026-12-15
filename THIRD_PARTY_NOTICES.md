@@ -2,8 +2,9 @@
 
 seyir's own code is under the MIT licence (LICENSE). It builds on the work
 below, each under its own licence. Libraries are fetched by `zig build` from
-`build.zig.zon`; other projects' model weights are not in this repository.
-seyir's own weights are, under their own licence (below).
+`build.zig.zon`; other projects' model weights are not in this repository,
+except S-KEY's small key detector. seyir's own weights are, under their own
+licence (below).
 
 ## Libraries built in
 
@@ -33,10 +34,10 @@ seyir with a modified copy.
 |---|---|---|
 | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch), © 2022 Geraint Luff / Signalsmith Audio Ltd. | `zig/stretch.zig` (key lock) | MIT |
 | [rubato](https://github.com/HEnquist/rubato), Henrik Enquist | `zig/resample.zig` | MIT |
-| [S-KEY](https://github.com/deezer/skey), © 2019-present Deezer SA | `zig/keynet.zig` (the ChromaNet architecture) | MIT |
+| [S-KEY](https://github.com/deezer/skey), © 2019-present Deezer SA | `zig/keynet.zig` (the ChromaNet architecture), and its weights in `zig/keynet.bin` | MIT |
 | [nnAudio](https://github.com/KinWaiCheuk/nnAudio), © 2019 KinWaiCheuk | `zig/keynet.zig` (constant-Q transform) | MIT |
 | [torchaudio](https://github.com/pytorch/audio), © 2017 Facebook Inc. | `zig/stems/beatthis.zig`, `zig/keynet.zig` (spectrogram, resampling) | BSD-2-Clause |
-| [madmom](https://github.com/CPJKU/madmom), © Department of Computational Perception, JKU Linz | `zig/stems/allin1.zig` (log filterbank); its key model taught `zig/keynet.bin` (below), and none of its models ship | BSD-2-Clause (code), CC BY-NC-SA 4.0 (models) |
+| [madmom](https://github.com/CPJKU/madmom), © Department of Computational Perception, JKU Linz | `zig/stems/allin1.zig` (log filterbank); none of its models ship | BSD-2-Clause |
 | [Beat This!](https://github.com/CPJKU/beat_this), © 2024 Institute of Computational Perception, JKU Linz | `zig/stems/beatthis.zig` | MIT |
 | [All-In-One](https://github.com/mir-aidj/all-in-one), © 2023 Taejun Kim | `zig/stems/allin1.zig` | MIT |
 | [Music Source Separation Training](https://github.com/ZFTurbo/Music-Source-Separation-Training), © 2024 Roman Solovyev, and [SCNet](https://github.com/starrytong/SCNet), © 2024 starrytong | `zig/stems/scnet.zig` | MIT |
@@ -60,14 +61,10 @@ licence for commercial use.
 
 | Weights | Licence | What it allows |
 |---|---|---|
-| `zig/keynet.bin`, the key detector's 47 k parameters | CC BY-NC-SA 4.0 | non-commercial use, with credit, derivatives under the same licence |
-| `zig/sound64.bin`, the 64 axes a track's sound is kept on | CC BY-NC-SA 4.0 | the same |
+| `zig/sound64.bin`, the 64 axes a track's sound is kept on | CC BY-NC-SA 4.0 | non-commercial use, with credit, derivatives under the same licence |
 
-seyir trained the key detector: distilled from three key detectors (S-KEY's
-weights, MIT; madmom's key model, CC BY-NC-SA 4.0; seyir's earlier weights)
-on 4,323 unlabelled tracks, with the labels of GiantSteps MTG Key. As
-madmom's model is one of its teachers, it carries that licence, not MIT;
-weights trained without it could be MIT.
+The key detector's weights, `zig/keynet.bin`, are S-KEY's own (Deezer, MIT,
+above), exported unchanged by `scripts/skey-keynet.py`.
 
 The sound axes are the principal axes of MAEST's embeddings (CC BY-NC-SA
 4.0) over 3,077 reference tracks, with their mean and spread, so they carry

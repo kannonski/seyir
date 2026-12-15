@@ -1,8 +1,8 @@
-//! Key from a small network: S-KEY's ChromaNet (Deezer, MIT licence,
-//! github.com/deezer/skey) with our own weights in keynet.bin, distilled from
-//! three key detectors on unlabelled tracks plus GiantSteps MTG Key's labels. Its front end, torchaudio's
-//! resampler then nnAudio's VQT on a log scale, is ported operation for
-//! operation so the features match the ones it was trained on.
+//! Key from a small network: S-KEY's ChromaNet with S-KEY's own weights in
+//! keynet.bin (Deezer, MIT licence, github.com/deezer/skey; exported by
+//! scripts/skey-keynet.py). Its front end, torchaudio's resampler then
+//! nnAudio's VQT on a log scale, is ported operation for operation so the
+//! features match the ones it was trained on.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -48,8 +48,8 @@ pub fn estimate(gpa: Allocator, io: Io, mono: []const f32, sr: u32) !?Key {
     };
     var sum: f32 = 0;
     for (z) |v| sum += @exp(v - z[best]);
-    // Output i is pitch class i + 9 (bin 0 is A0), minor from 12 on.
-    return .{ .tonic = @intCast((best % 12 + 9) % 12), .minor = best >= 12, .confidence = 1 / sum };
+    // S-KEY's order: output i is the major on pitch class i + 9 (bin 0 is A0), from 12 on the minor on i + 11.
+    return .{ .tonic = @intCast((best % 12 + @as(usize, if (best >= 12) 11 else 9)) % 12), .minor = best >= 12, .confidence = 1 / sum };
 }
 
 /// torchaudio.functional.resample with its defaults: Hann-windowed sinc,
@@ -610,7 +610,8 @@ test "matches the PyTorch reference on an A-minor chord" {
     // f32 rounding differs from torch's in near-silent bins (below -50 dB): both are as far from float64 there.
     try testing.expectApproxEqAbs(22491.152, sum, 0.5);
     try testing.expectApproxEqAbs(0.99395007, feat[50 * frames + 100], 1e-4);
-    const want = [24]f32{ 1.30797, 0.24417, 0.22595, 1.09133, -0.11243, 0.45275, 0.02971, 0.04068, 0.89060, -0.21008, 0.78604, 0.11246, 3.99983, -0.21273, 0.43739, -0.31706, -0.33337, 0.04750, -0.38549, 0.83961, -0.37444, -0.20047, -0.39694, -0.28343 };
+    // From scripts/skey-keynet.py: S-KEY's own front end and network.
+    const want = [24]f32{ -0.03687, -0.38016, -0.59460, 0.69587, -0.82546, -0.39093, -0.66960, -0.34015, -0.15853, -0.68618, -0.37859, -0.58078, 0.08005, -0.26067, -0.40172, 0.06999, -0.53292, 0.89929, -0.50685, -0.27599, -0.05789, -0.33919, 4.60225, -0.40773 };
     const z = try logits(gpa, testing.io, feat[0 .. crop * frames], frames);
     for (want, z) |w, v| try testing.expectApproxEqAbs(w, v, 2e-3);
     const key = (try estimate(gpa, testing.io, x, 44100)).?;

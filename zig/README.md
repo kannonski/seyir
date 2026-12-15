@@ -833,8 +833,6 @@ not ground truth, and its models (CC BY-NC-SA) are not used here.
 | steady tracks: fewer than half the beats so        | 83%       | 3%           |
 | drifting tracks: beats within 20 ms (median)       | 18%       | 92%          |
 | drifting tracks: fewer than half the beats so      | 89%       | 5%           |
-| key, same as madmom                                | 22%       | 71%          |
-| key, same as madmom where it is confident (> 0.8)  | 29%       | 97%          |
 
 - Onsets: positive flux of log band energies, six bands per octave, so a
   kick weighs as much as a hi-hat.
@@ -846,20 +844,18 @@ not ground truth, and its models (CC BY-NC-SA) are not used here.
   often sit between beats. When the tempo drifts (played rather than
   sequenced, as in much disco), `beats` follows it (dynamic programming,
   Ellis 2007) and `steady` is false.
-- Key: a small network, S-KEY's ChromaNet (Deezer, MIT) with our own
-  weights (`zig/keynet.zig`, 47 k parameters in `zig/keynet.bin`), distilled
-  from three key detectors (S-KEY, madmom and our earlier weights) on 4,323
-  unlabelled tracks, plus GiantSteps MTG Key (1,218 labelled previews). Its
+- Key: a small network, S-KEY's ChromaNet with S-KEY's own weights
+  (Deezer, MIT; `zig/keynet.zig`, 47 k parameters in `zig/keynet.bin`). Its
   front end (torchaudio's resampler, nnAudio's VQT) is ported operation for
   operation: on the 604 GiantSteps Key previews it gives the PyTorch model's
   key on 602, and the other two are ties within 0.001. On their GiantSteps+
-  expert labels (596), exact / clashing: 74.8% / 14.4%, against 64.1% / 20.8%
-  for the Krumhansl-Schmuckler profiles, 71.1% / 17.6% for our earlier
-  weights, 70.3% / 15.4% for S-KEY's own weights and 74.3% / 13.3% for
-  madmom. On GTZAN (837 clips, Lerch's labels): 66.7% / 20.3%, against 65.8%
-  exact for S-KEY and 64.0% for madmom. Clashing means neither the key, a
-  fifth away, nor the relative key. Tracks longer than ten minutes are
-  judged on their middle ten.
+  expert labels (596), exact / clashing: 70.3% / 15.4%, against 64.1% / 20.8%
+  for the Krumhansl-Schmuckler profiles and 74.3% / 13.3% for madmom. On
+  GTZAN (837 clips, Lerch's labels): 65.8% exact, against 64.0% for madmom.
+  Weights distilled with madmom as a teacher did better (74.8% / 14.4%, and
+  66.7% on GTZAN) but carried its non-commercial licence. Clashing means
+  neither the key, a fifth away, nor the relative key. Tracks longer than
+  ten minutes are judged on their middle ten.
 - A 5-minute track takes about 160 ms on an M5 Pro, most of it the key
   network (60 ms with the profiles).
 

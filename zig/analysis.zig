@@ -1128,7 +1128,7 @@ fn waveformPeaks(gpa: Allocator, mono: []const f32, buckets_wanted: usize) ![]Wa
 
 const testing = std.testing;
 
-/// 120 bpm clicks over a C-major triad, like `just gen-test`.
+/// 120 bpm clicks over a C-major triad.
 fn synth(gpa: Allocator, sr: u32, secs: f32, bpm: f32) ![]f32 {
     const n: usize = @intFromFloat(@as(f32, @floatFromInt(sr)) * secs);
     const out = try gpa.alloc(f32, n);
@@ -1137,8 +1137,12 @@ fn synth(gpa: Allocator, sr: u32, secs: f32, bpm: f32) ![]f32 {
     for (out, 0..) |*o, i| {
         const t = @as(f32, @floatFromInt(i)) / srf;
         var s: f32 = 0;
-        for ([_]f32{ 261.63, 329.63, 392.0 }) |f| s += @sin(2 * std.math.pi * f * t);
-        s = s / 3.0 * 0.25;
+        // Six partials a note: on bare sines the key network hears F minor.
+        for ([_]f32{ 261.63, 329.63, 392.0 }) |f| for (1..7) |k| {
+            const kf: f32 = @floatFromInt(k);
+            s += @sin(2 * std.math.pi * f * kf * t) / kf;
+        };
+        s = s / 3.0 * 0.1;
         const ph = @mod(@as(f32, @floatFromInt(i)), beat);
         if (ph < srf * 0.01) s += 0.6 * (1.0 - ph / (srf * 0.01)) * @sin(2 * std.math.pi * 1000 * t);
         o.* = s;
