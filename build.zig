@@ -145,6 +145,7 @@ fn addTools(b: *std.Build, target: std.Build.ResolvedTarget, seyir: *std.Build.M
     const options = b.addOptions();
     options.addOption(bool, "mlx", with_mlx);
     options.addOption(bool, "mlx_cpu", mlx_cpu != null);
+    options.addOption(bool, "mlx_window", mlx_cpu == null and with_mlx and mlxWindow(b, mlx_prefix orelse "/opt/homebrew"));
     for (tools) |t| {
         const mod = b.createModule(.{
             .root_source_file = b.path(t.root),
@@ -165,6 +166,13 @@ fn addTools(b: *std.Build, target: std.Build.ResolvedTarget, seyir: *std.Build.M
         if (dir == null) b.step(t.step, t.about).dependOn(&install.step);
         tools_step.dependOn(&install.step);
     }
+}
+
+/// Whether the mlx-c at `prefix` takes attention's window_size, as Homebrew's
+/// 0.8.0_2 does and the 0.8.0 built here (build.zig.zon) does not.
+fn mlxWindow(b: *std.Build, prefix: []const u8) bool {
+    const h = std.Io.Dir.cwd().readFileAlloc(b.graph.io, b.fmt("{s}/include/mlx/c/fast.h", .{prefix}), b.allocator, .limited(1 << 20)) catch return false;
+    return std.mem.indexOf(u8, h, "int window_size") != null;
 }
 
 /// MLX on the CPU, built here (zig/bundle/mlx.zig); null until fetched.
@@ -225,6 +233,7 @@ fn addBundle(b: *std.Build, native: std.Build.ResolvedTarget) void {
     const bundle_options = b.addOptions();
     bundle_options.addOption(bool, "mlx", true);
     bundle_options.addOption(bool, "mlx_cpu", !mac);
+    bundle_options.addOption(bool, "mlx_window", false);
     mod.addImport("build_options", bundle_options.createModule());
     addHost(b, mod);
     mod.link_libcpp = true;

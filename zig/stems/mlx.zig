@@ -75,7 +75,13 @@ extern fn mlx_real(r: *Array, a: Array, s: Stream) c_int;
 extern fn mlx_imag(r: *Array, a: Array, s: Stream) c_int;
 extern fn mlx_as_strided(r: *Array, a: Array, shape: [*]const c_int, n0: usize, strides: [*]const i64, n1: usize, offset: usize, s: Stream) c_int;
 extern fn mlx_fast_layer_norm(r: *Array, x: Array, w: Array, b: Array, eps: f32, s: Stream) c_int;
-extern fn mlx_fast_scaled_dot_product_attention(r: *Array, q: Array, k: Array, v: Array, scale: f32, mask_mode: [*:0]const u8, mask: Array, sinks: Array, force_fused: bool, s: Stream) c_int;
+const window = @import("build_options").mlx_window;
+// Homebrew's mlx-c 0.8.0_2 takes a window_size (-1 = none) after scale; the 0.8.0 built here does not.
+const sdpa = if (window) struct {
+    extern fn mlx_fast_scaled_dot_product_attention(r: *Array, q: Array, k: Array, v: Array, scale: f32, window_size: c_int, mask_mode: [*:0]const u8, mask: Array, sinks: Array, force_fused: bool, s: Stream) c_int;
+} else struct {
+    extern fn mlx_fast_scaled_dot_product_attention(r: *Array, q: Array, k: Array, v: Array, scale: f32, mask_mode: [*:0]const u8, mask: Array, sinks: Array, force_fused: bool, s: Stream) c_int;
+};
 extern fn mlx_fft_rfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int, s: Stream) c_int;
 extern fn mlx_fft_irfft(r: *Array, a: Array, n: c_int, axis: c_int, norm: c_int, s: Stream) c_int;
 extern fn mlx_matmul(r: *Array, a: Array, b: Array, s: Stream) c_int;
@@ -394,7 +400,8 @@ pub const Ctx = struct {
         return ctx.op(mlx_fast_layer_norm, .{ x, w orelse Array{}, b orelse Array{}, eps });
     }
     pub fn attention(ctx: *Ctx, q: Array, k: Array, v: Array, scale: f32) Error!Array {
-        return ctx.op(mlx_fast_scaled_dot_product_attention, .{ q, k, v, scale, "", Array{}, Array{}, false });
+        const f = sdpa.mlx_fast_scaled_dot_product_attention;
+        return if (window) ctx.op(f, .{ q, k, v, scale, @as(c_int, -1), "", Array{}, Array{}, false }) else ctx.op(f, .{ q, k, v, scale, "", Array{}, Array{}, false });
     }
     pub fn rfft(ctx: *Ctx, a: Array, n: c_int, axis: c_int) Error!Array {
         return ctx.op(mlx_fft_rfft, .{ a, n, axis, fft_norm_backward });
