@@ -296,6 +296,8 @@ pub const Model = struct {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.gpa = gpa;
+        m.clock = null;
+        m.phases = @splat(0);
         m.arena = .init(gpa);
         errdefer m.arena.deinit();
         const a = m.arena.allocator();
