@@ -18,20 +18,14 @@ const n_fft = 4096;
 const hop = 1024;
 const bins = n_fft / 2 + 1;
 const Group = struct { w: usize, n: usize };
-/// Bands narrow at the bottom, wide at the top: (bins, how many), as lite.py.
-const groups = [_]Group{
-    .{ .w = 8, .n = 8 },   .{ .w = 16, .n = 8 },  .{ .w = 32, .n = 6 }, .{ .w = 64, .n = 4 },
-    .{ .w = 128, .n = 4 }, .{ .w = 256, .n = 3 }, .{ .w = 129, .n = 1 },
-};
-const n_bands = blk: {
-    var k = 0;
-    for (groups) |g| k += g.n;
-    break :blk k;
-};
-comptime {
-    var s = 0;
-    for (groups) |g| s += g.w * g.n;
-    std.debug.assert(s == bins);
+/// Bands narrow at the bottom, wide at the top: (bins, how many), as lite.py's
+/// `groups`, the first 64 bins (to 689 Hz) in bands of `low`.
+fn groups(low: usize) ![7]Group {
+    if (low == 0 or low > 8 or 64 % low != 0) return error.BadCheckpoint;
+    return .{
+        .{ .w = low, .n = 64 / low }, .{ .w = 16, .n = 8 },  .{ .w = 32, .n = 6 }, .{ .w = 64, .n = 4 },
+        .{ .w = 128, .n = 4 },        .{ .w = 256, .n = 3 }, .{ .w = 129, .n = 1 },
+    };
 }
 const max_width = 256;
 /// Drums, bass, vocals; "other" is the mixture less them.
@@ -41,8 +35,9 @@ pub const phase_names = [_][]const u8{ "stft", "bands in", "time layers", "band 
 pub const Clock = struct { ctx: *anyopaque, now: *const fn (*anyopaque) f64 };
 
 /// `ratio`: masks sharing each bin of the mix among drums, bass, vocals and
-/// other (a softmax), its phase kept; else a complex mask a stem.
-pub const Config = struct { dim: usize, depth: usize, heads: usize, head_dim: usize, mult: usize, hidden: usize, ratio: bool = false };
+/// other (a softmax), its phase kept; else a complex mask a stem. `level`:
+/// each band's loudness as one more input; `low`: the bass bands' width.
+pub const Config = struct { dim: usize, depth: usize, heads: usize, head_dim: usize, mult: usize, hidden: usize, ratio: bool = false, level: bool = false, low: usize = 8 };
 
 /// The decoder's outputs a bin.
 fn perBin(ratio: bool) usize {
@@ -133,6 +128,26 @@ fn rmsNorm(x: []const f32, y: []f32, d: usize, w: []const f32, eps: f32) void {
         const out = y[r * d ..][0..d];
         i = 0;
         while (i < d) : (i += 8) store(out, i, load(row, i) * splat(s) * load(w, i));
+    }
+}
+
+/// A band's rows of `w` features, `stride` apart, over their root mean square
+/// times `g`, as rmsNorm; with `level`, the loudness that takes away after
+/// them: log of the mean square over 10.
+fn bandNorm(x: []f32, rows: usize, w: usize, stride: usize, g: []const f32, level: bool) void {
+    for (0..rows) |r| {
+        const row = x[r * stride ..][0..w];
+        var acc: V = @splat(0);
+        var i: usize = 0;
+        while (i < w) : (i += 8) {
+            const v = load(row, i);
+            acc = fma(v, v, acc);
+        }
+        const ms = @reduce(.Add, acc) / @as(f32, @floatFromInt(w)) + 1e-8;
+        const s = 1 / @sqrt(ms);
+        i = 0;
+        while (i < w) : (i += 8) store(row, i, load(row, i) * splat(s) * load(g, i));
+        if (level) x[r * stride + w] = @log(ms) / 10;
     }
 }
 
@@ -251,7 +266,7 @@ pub const Model = struct {
     gpa: Allocator,
     arena: std.heap.ArenaAllocator,
     cfg: Config,
-    bands: [n_bands]Band,
+    bands: []Band,
     time: []Layer,
     across: []Layer,
     norm_out: []const f32,
@@ -302,18 +317,29 @@ pub const Model = struct {
         errdefer m.arena.deinit();
         const a = m.arena.allocator();
         var l: Loader = .{ .a = a, .src = src };
-        const c = try l.get("config", &.{7});
+        // Older exports stop after `ratio`.
+        const c = try l.get("config", &.{0});
+        if (c.len < 7) return error.BadCheckpoint;
         m.cfg = .{ .dim = @intFromFloat(c[0]), .depth = @intFromFloat(c[1]), .heads = @intFromFloat(c[2]), .head_dim = @intFromFloat(c[3]), .mult = @intFromFloat(c[4]), .hidden = @intFromFloat(c[5]), .ratio = c[6] != 0 };
+        if (c.len >= 9) {
+            m.cfg.level = c[7] != 0;
+            m.cfg.low = @intFromFloat(c[8]);
+        }
         const cfg = m.cfg;
         const d = cfg.dim;
         const inner = cfg.heads * cfg.head_dim;
         if (d % 8 != 0 or cfg.head_dim % 2 != 0 or cfg.depth == 0) return error.BadCheckpoint;
+        const gs = try groups(cfg.low);
+        const lv = @intFromBool(cfg.level);
+        var n_bands: usize = 0;
+        for (gs) |g| n_bands += g.n;
+        m.bands = try a.alloc(Band, n_bands);
 
         var band: usize = 0;
         var lo: usize = 0;
-        for (groups, 0..) |g, gi| {
+        for (gs, 0..) |g, gi| {
             const norm_in = try l.get2("norm_in.{d}", .{gi}, &.{ g.n, 1, 4 * g.w });
-            const inp_w = try l.get2("inp.{d}.weight", .{gi}, &.{ g.n, 4 * g.w, d });
+            const inp_w = try l.get2("inp.{d}.weight", .{gi}, &.{ g.n, 4 * g.w + lv, d });
             const inp_b = try l.get2("inp.{d}.bias", .{gi}, &.{ g.n, 1, d });
             const d1_w = try l.get2("dec1.{d}.weight", .{gi}, &.{ g.n, d, cfg.hidden });
             const d1_b = try l.get2("dec1.{d}.bias", .{gi}, &.{ g.n, 1, cfg.hidden });
@@ -325,7 +351,7 @@ pub const Model = struct {
                     .lo = lo,
                     .w = g.w,
                     .norm_in = norm_in[i * 4 * g.w ..][0 .. 4 * g.w],
-                    .inp = .{ .w = try l.mat(inp_w[i * 4 * g.w * d ..][0 .. 4 * g.w * d], 4 * g.w, d, false), .b = inp_b[i * d ..][0..d] },
+                    .inp = .{ .w = try l.mat(inp_w[i * (4 * g.w + lv) * d ..][0 .. (4 * g.w + lv) * d], 4 * g.w + lv, d, false), .b = inp_b[i * d ..][0..d] },
                     .dec1 = .{ .w = try l.mat(d1_w[i * d * cfg.hidden ..][0 .. d * cfg.hidden], d, cfg.hidden, false), .b = d1_b[i * cfg.hidden ..][0..cfg.hidden] },
                     .dec2 = .{ .w = try l.mat(d2_w[i * cfg.hidden * out ..][0 .. cfg.hidden * out], cfg.hidden, out, false), .b = d2_b[i * out ..][0..out] },
                 };
@@ -368,7 +394,7 @@ pub const Model = struct {
         };
         m.spec = try a.alloc(Complex, 2 * t * bins);
         m.est = try a.alloc(Complex, n_stems * 2 * t * bins);
-        m.feat = try a.alloc(f32, t * 4 * max_width);
+        m.feat = try a.alloc(f32, t * (4 * max_width + 1));
         m.x = try a.alloc(f32, rows * d);
         m.xt = try a.alloc(f32, rows * d);
         m.h = try a.alloc(f32, rows * d);
@@ -445,18 +471,20 @@ pub const Model = struct {
         const cfg = m.cfg;
         const d = cfg.dim;
         const t = m.frames;
+        const n_bands = m.bands.len;
         for (m.bands, 0..) |b, bi| {
             const f4 = 4 * b.w;
+            const stride = f4 + @intFromBool(cfg.level);
             for (0..t) |f| {
-                const row = m.feat[f * f4 ..][0..f4];
+                const row = m.feat[f * stride ..][0..f4];
                 for (0..b.w) |j| {
                     const x0 = m.spec[f * bins + b.lo + j];
                     const x1 = m.spec[(t + f) * bins + b.lo + j];
                     row[j * 4 ..][0..4].* = .{ x0.re, x0.im, x1.re, x1.im };
                 }
             }
-            rmsNorm(m.feat[0 .. t * f4], m.feat[0 .. t * f4], f4, b.norm_in, 1e-8);
-            gemm(t, m.feat, f4, b.inp.w, m.x[bi * t * d ..], d, b.inp.b, false);
+            bandNorm(m.feat, t, f4, stride, b.norm_in, cfg.level);
+            gemm(t, m.feat, stride, b.inp.w, m.x[bi * t * d ..], d, b.inp.b, false);
         }
         m.mark(1, tk);
         for (m.time, m.across) |*lt, *lb| {
@@ -576,7 +604,7 @@ fn transpose(src: []const f32, dst: []f32, a: usize, b: usize, d: usize) void {
 // ---------------------------------------------------------------------------
 // Weights
 
-/// Tensors by name, as float32 of the shape asked for.
+/// Tensors by name, as float32 of the shape asked for; a 0 in it takes any length there.
 pub const Source = struct {
     ptr: *anyopaque,
     get: *const fn (ptr: *anyopaque, a: Allocator, name: []const u8, shape: []const usize) anyerror![]f32,
@@ -598,11 +626,11 @@ const CheckpointSource = struct {
         if (t.shape.len != shape.len) return error.BadCheckpoint;
         var count: usize = 1;
         for (t.shape, shape) |x, y| {
-            if (x != y) {
+            if (x != y and y != 0) {
                 std.log.err("lite: {s} is not the shape expected", .{name});
                 return error.BadCheckpoint;
             }
-            count *= y;
+            count *= @intCast(x);
         }
         const out = try a.alloc(f32, count);
         switch (t.dtype) {
@@ -677,14 +705,15 @@ pub const Formula = struct {
 
     fn get(ptr: *anyopaque, a: Allocator, name: []const u8, shape: []const usize) ![]f32 {
         const s: *Formula = @ptrCast(@alignCast(ptr));
+        if (std.mem.eql(u8, name, "config")) {
+            const c = s.cfg;
+            const out = try a.alloc(f32, 9);
+            for (out, [9]usize{ c.dim, c.depth, c.heads, c.head_dim, c.mult, c.hidden, @intFromBool(c.ratio), @intFromBool(c.level), c.low }) |*o, v| o.* = @floatFromInt(v);
+            return out;
+        }
         var count: usize = 1;
         for (shape) |x| count *= x;
         const out = try a.alloc(f32, count);
-        if (std.mem.eql(u8, name, "config")) {
-            const c = s.cfg;
-            for (out, [7]usize{ c.dim, c.depth, c.heads, c.head_dim, c.mult, c.hidden, @intFromBool(c.ratio) }) |*o, v| o.* = @floatFromInt(v);
-            return out;
-        }
         var phase: usize = 0;
         for (name) |ch| phase += ch;
         const fan: f32 = @floatFromInt(if (shape.len >= 2) shape[shape.len - 2] else 1);
@@ -741,16 +770,22 @@ test "the stems lite.py makes from the same weights" {
     // What lite.py makes of them on MLX's CPU (its GPU rounds 1e-4 apart):
     // each stem's channel's sum of squares, and its sample 30000 (drums L,
     // drums R, bass L, ..., vocals R).
-    try expectStems(false, .{ 2154.976074, 1942.616452, 1957.196484, 1041.820992, 2903.121913, 7151.156499, 1632.340805, 1534.701572 }, .{ -0.1686094, -0.2314449, -0.0989954, -0.1436235, 0.2332975, 0.3650898, 0.1506572, 0.2053997 });
+    try expectStems(.{}, .{ 2154.976074, 1942.616452, 1957.196484, 1041.820992, 2903.121913, 7151.156499, 1632.340805, 1534.701572 }, .{ -0.1686094, -0.2314449, -0.0989954, -0.1436235, 0.2332975, 0.3650898, 0.1506572, 0.2053997 });
 }
 
 test "the stems lite.py makes with ratio masks" {
-    try expectStems(true, .{ 357.469018, 189.379795, 257.852618, 231.212853, 322.365685, 172.412480, 285.746434, 209.042389 }, .{ 0.0421750, 0.0482582, 0.0297236, 0.0522181, 0.0202793, 0.0449649, 0.0241720, 0.0499800 });
+    try expectStems(.{ .ratio = true }, .{ 357.469018, 189.379795, 257.852618, 231.212853, 322.365685, 172.412480, 285.746434, 209.042389 }, .{ 0.0421750, 0.0482582, 0.0297236, 0.0522181, 0.0202793, 0.0449649, 0.0241720, 0.0499800 });
 }
 
-fn expectStems(ratio: bool, want_ss: [8]f64, want_at: [8]f32) !void {
+test "the stems lite.py makes with each band's loudness and 4-bin bass bands" {
+    try expectStems(.{ .ratio = true, .level = true, .low = 4 }, .{ 458.066453, 274.407604, 209.481944, 240.506803, 298.302728, 152.763753, 277.653247, 148.660989 }, .{ 0.0467274, 0.0553911, 0.0266221, 0.0533195, 0.0191724, 0.0433397, 0.0238281, 0.0433709 });
+}
+
+const Options = struct { ratio: bool = false, level: bool = false, low: usize = 8 };
+
+fn expectStems(o: Options, want_ss: [8]f64, want_at: [8]f32) !void {
     const gpa = std.testing.allocator;
-    var fs: Formula = .{ .cfg = .{ .dim = 16, .depth = 1, .heads = 1, .head_dim = 16, .mult = 2, .hidden = 8, .ratio = ratio } };
+    var fs: Formula = .{ .cfg = .{ .dim = 16, .depth = 1, .heads = 1, .head_dim = 16, .mult = 2, .hidden = 8, .ratio = o.ratio, .level = o.level, .low = o.low } };
     const n = 2 * sample_rate;
     const m = try Model.init(gpa, fs.source(), n);
     defer m.deinit();

@@ -203,6 +203,9 @@ def main():
     ap.add_argument("--mult", type=int, default=2)
     ap.add_argument("--hidden", type=int, default=128)
     ap.add_argument("--ratio", action="store_true", help="masks sharing each bin among the four sources")
+    ap.add_argument("--level", action="store_true", help="each band's loudness as one more input")
+    ap.add_argument("--low", type=int, default=8, help="width in bins of the bands below 689 Hz")
+    ap.add_argument("--mid", type=int, default=16, help="width in bins of the bands from 689 to 2067 Hz")
     ap.add_argument("--data", default=DATA, help="the teacher's tracks: teacher.py's folder, or one whose index.tsv keeps only some")
     ap.add_argument("--extra", help="more tracks in teacher.py's form, all trained on (musdb.py)")
     ap.add_argument("--share", type=float, default=0.5, help="of the draws from --extra")
@@ -212,7 +215,7 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     mx.random.seed(a.seed)
-    model = lite.Lite(dim=a.dim, depth=a.depth, heads=a.heads, head_dim=a.head_dim, mult=a.mult, hidden=a.hidden, ratio=int(a.ratio))
+    model = lite.Lite(dim=a.dim, depth=a.depth, heads=a.heads, head_dim=a.head_dim, mult=a.mult, hidden=a.hidden, ratio=int(a.ratio), level=int(a.level), low=a.low, mid=a.mid)
     n_params = sum(v.size for _, v in tree_flatten(model.parameters()))
     print(f"{n_params / 1e6:.2f} M parameters, {lite.flops(model) / 1e9:.2f} G multiply-adds a second of audio", flush=True)
     sched = optim.join_schedules(

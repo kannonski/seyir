@@ -94,18 +94,22 @@ class BandLinear(nn.Module):
 
 
 class Lite(nn.Module):
-    def __init__(self, dim=64, depth=6, heads=1, head_dim=64, mult=2, hidden=128, ratio=0):
+    def __init__(self, dim=64, depth=6, heads=1, head_dim=64, mult=2, hidden=128, ratio=0, level=0, low=8, mid=16):
         """`ratio`: masks that share each bin of the mix among drums, bass, vocals
-        and other (a softmax), its phase kept; else a complex mask a stem."""
+        and other (a softmax), its phase kept; else a complex mask a stem.
+        `level`: each band's loudness, which its normalisation takes away, as one more input.
+        `low`, `mid`: the width in bins of the bands below 689 Hz and up to 2067 Hz."""
         super().__init__()
-        self.config = dict(dim=dim, depth=depth, heads=heads, head_dim=head_dim, mult=mult, hidden=hidden, ratio=ratio)
-        self.norm_in = [mx.ones((n, 1, 4 * w)) for w, n in GROUPS]
-        self.inp = [BandLinear(n, 4 * w, dim) for w, n in GROUPS]
+        self.config = dict(dim=dim, depth=depth, heads=heads, head_dim=head_dim, mult=mult, hidden=hidden, ratio=ratio, level=level, low=low, mid=mid)
+        self.groups = groups(low, mid)
+        self.k = sum(n for _, n in self.groups)
+        self.norm_in = [mx.ones((n, 1, 4 * w)) for w, n in self.groups]
+        self.inp = [BandLinear(n, 4 * w + level, dim) for w, n in self.groups]
         self.time = [Layer(dim, heads, head_dim, mult) for _ in range(depth)]
         self.band = [Layer(dim, heads, head_dim, mult) for _ in range(depth)]
         self.norm_out = nn.RMSNorm(dim)
-        self.dec1 = [BandLinear(n, dim, hidden) for w, n in GROUPS]
-        self.dec2 = [BandLinear(n, hidden, w * per_bin(ratio)) for w, n in GROUPS]
+        self.dec1 = [BandLinear(n, dim, hidden) for w, n in self.groups]
+        self.dec2 = [BandLinear(n, hidden, w * per_bin(ratio)) for w, n in self.groups]
 
     def masks(self, spec):
         """complex (B, 2, T, BINS) -> real (B, T, BINS, stems, 2 channels, re/im),
@@ -113,12 +117,15 @@ class Lite(nn.Module):
         b, _, t, _ = spec.shape
         f = mx.stack([mx.real(spec), mx.imag(spec)], axis=-1).transpose(0, 2, 3, 1, 4).reshape(b * t, BINS, 4)
         tokens, at = [], 0
-        for (w, n), g, lin in zip(GROUPS, self.norm_in, self.inp):
+        for (w, n), g, lin in zip(self.groups, self.norm_in, self.inp):
             x = f[:, at : at + w * n].reshape(b * t, n, 4 * w).transpose(1, 0, 2)
-            x = x * mx.rsqrt(mx.mean(x * x, axis=-1, keepdims=True) + 1e-8) * g
+            ms = mx.mean(x * x, axis=-1, keepdims=True) + 1e-8
+            x = x * mx.rsqrt(ms) * g
+            if self.config["level"]:
+                x = mx.concatenate([x, mx.log(ms) / 10], axis=-1)
             tokens.append(lin(x))
             at += w * n
-        k = len(WIDTHS)
+        k = self.k
         x = mx.concatenate(tokens, axis=0).reshape(k, b, t, -1).transpose(1, 0, 2, 3)
         d = x.shape[-1]
         for time, band in zip(self.time, self.band):
@@ -126,7 +133,7 @@ class Lite(nn.Module):
             x = band(x.reshape(b * t, k, d)).reshape(b, t, k, d).transpose(0, 2, 1, 3)
         x = self.norm_out(x).transpose(1, 0, 2, 3).reshape(k, b * t, d)
         out, at = [], 0
-        for (w, n), d1, d2 in zip(GROUPS, self.dec1, self.dec2):
+        for (w, n), d1, d2 in zip(self.groups, self.dec1, self.dec2):
             y = d2(nn.gelu(d1(x[at : at + n])))
             out.append(y.reshape(n, b, t, w, -1).transpose(1, 2, 0, 3, 4).reshape(b, t, n * w, -1))
             at += n
@@ -150,6 +157,12 @@ class Lite(nn.Module):
         return istft(est.transpose(0, 3, 4, 1, 2), n)
 
 
+def groups(low=8, mid=16):
+    """(width, how many) for the bands: bins 0-63 in `low`-bin bands, 64-191 in `mid`-bin ones."""
+    widths = [low] * (64 // low) + [mid] * (128 // mid) + WIDTHS[16:]
+    return [(w, len(list(g))) for w, g in groupby(widths)]
+
+
 def per_bin(ratio):
     """The decoder's outputs a bin: a mask a source and channel (re and im each, if complex)."""
     return (len(STEMS) + 1) * 2 if ratio else len(STEMS) * 4
@@ -159,7 +172,7 @@ def flops(model, seconds=1.0):
     """Multiply-adds a second of audio, the matrix products only."""
     c = model.config
     t = seconds * SR / HOP
-    k = len(WIDTHS)
+    k = sum(n for _, n in groups(c.get("low", 8), c.get("mid", 16)))
     inner = c["heads"] * c["head_dim"]
     per_layer = 4 * c["dim"] * inner + 2 * c["dim"] * c["dim"] * c["mult"]
     seg = 6 * SR / HOP

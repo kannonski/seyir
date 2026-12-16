@@ -9,11 +9,11 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const segment = 8 * lite.sample_rate;
-    // Optional: dim depth heads head_dim mult hidden ratio.
-    var cv = [7]usize{ 64, 6, 1, 64, 2, 128, 0 };
+    // Optional: dim depth heads head_dim mult hidden ratio level low.
+    var cv = [9]usize{ 64, 6, 1, 64, 2, 128, 0, 0, 8 };
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    for (args[1..@min(args.len, 8)], 0..) |a, i| cv[i] = try std.fmt.parseInt(usize, a, 10);
-    var f: lite.Formula = .{ .cfg = .{ .dim = cv[0], .depth = cv[1], .heads = cv[2], .head_dim = cv[3], .mult = cv[4], .hidden = cv[5], .ratio = cv[6] != 0 } };
+    for (args[1..@min(args.len, 10)], 0..) |a, i| cv[i] = try std.fmt.parseInt(usize, a, 10);
+    var f: lite.Formula = .{ .cfg = .{ .dim = cv[0], .depth = cv[1], .heads = cv[2], .head_dim = cv[3], .mult = cv[4], .hidden = cv[5], .ratio = cv[6] != 0, .level = cv[7] != 0, .low = cv[8] } };
     const m = try lite.Model.init(gpa, f.source(), segment);
     defer m.deinit();
     const Now = struct {
