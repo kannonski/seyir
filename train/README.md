@@ -15,18 +15,22 @@ more on one core of a laptop Ryzen.
 | `uv run train/teacher.py` | each library track split by `seyir-stems` on the GPU, kept as four 16-bit FLACs a track in `~/.cache/seyir/distill` (0.8 GB an hour of music) |
 | `uv run train/fma.py` | openly licensed tracks for it (CC0, public domain, CC BY, CC BY-SA) from the Free Music Archive dataset, in `~/.cache/seyir/fma`: 3000 tracks, 202 h (`--tracks`); then `teacher.py ~/.cache/seyir/fma/tracks.tsv OUT` |
 | `uv run train/musdb.py` | MUSDB18-HQ's training tracks, their real stems, in the same form in `~/.cache/seyir/musdb-train` (its test tracks stay out) |
-| `uv run train/train.py OUT --depth 4 --mult 4 --hidden 384 --ratio --extra ~/.cache/seyir/musdb-train --steps 40000` | the model trained on the GPU with MLX, half its draws from each; every 16th library track held out, SDR against the teacher on them at each checkpoint |
+| `uv run train/train.py OUT --depth 4 --mult 4 --hidden 128 --level --low 4 --ratio --data ~/.cache/seyir/distill-fma --steps 40000` | the model trained on the GPU with MLX on the FMA tracks (`--extra ~/.cache/seyir/musdb-train`: half its draws from MUSDB's); every 16th track held out, SDR against the teacher on them at each checkpoint |
 | `uv run train/evaluate.py OUT/best.safetensors` | SDR on MUSDB18-HQ's test set, as MSST measures it (`--teacher`: SCNet Roformer's) |
 | `uv run train/export.py OUT/best.safetensors` | `~/.cache/seyir/lite.safetensors`, as `seyir-stems --lite` reads it |
-| `zig build lite-bench`, then `zig-out/bin/seyir-lite-bench 64 4 1 64 4 384 1` | how fast that shape runs on one core here, no weights needed |
+| `zig build lite-bench`, then `zig-out/bin/seyir-lite-bench 64 4 1 64 4 128 1 1 4` | how fast that shape runs on one core here, no weights needed |
 
-That shape is 8.1 M weights and 1.1 G multiply-adds a second of audio; it
-scores 4.4 dB on MUSDB18-HQ's test set.
+That shape is 3.4 M weights and 1.1 G multiply-adds a second of audio; it
+scores 5.1 dB on MUSDB18-HQ's test set. `--level` gives each band its
+loudness back, which its normalisation takes away, and `--low 4` splits the
+bass below 689 Hz into 4-bin bands instead of 8: without them, and with
+`--hidden 384`, the same training scored 4.4 dB.
 
 Training mixes stems from different places and tracks half the time, at
 random levels, with a stem silenced now and then; the loss is L1 on the
 waveforms and on two spectra (hop 1024 and 256), "other" being the mix
 less the three stems as on a deck.
 
-The weights learn from your music and from MUSDB18, whose terms allow
-non-commercial use only: fine to use yourself, not ones to publish.
+The weights learn from SCNet Roformer, itself trained on MUSDB18 and
+MoisesDB, whose terms allow non-commercial use only: fine to use yourself,
+not ones to publish.
