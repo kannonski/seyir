@@ -43,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const arena = init.arena.allocator();
     var buf: [1 << 16]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buf);
+    var stdout = Io.File.stdout().writerStreaming(io, &buf);
     const w = &stdout.interface;
 
     const args = try init.minimal.args.toSlice(arena);

@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
     var dir = try Io.Dir.cwd().createDirPathOpen(init.io, args[1], .{});
     defer dir.close(init.io);
     var buf: [4096]u8 = undefined;
-    var out = Io.File.stdout().writer(init.io, &buf);
+    var out = Io.File.stdout().writerStreaming(init.io, &buf);
     const c: Ctx = .{ .gpa = init.gpa, .io = init.io, .dir = dir, .out = &out.interface };
     try gen(c);
     try c.out.print("{s:<5} {s:<14} {s:>7}   {s:<16} {s}\n", .{ "track", "audio", "ms", "bpm (true)", "key (true)" });

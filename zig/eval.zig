@@ -18,7 +18,7 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var buf: [4096]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buf);
+    var stdout = Io.File.stdout().writerStreaming(io, &buf);
     const w = &stdout.interface;
     for (args[1..]) |path| {
         var d = seyir.decode.file(gpa, io, path) catch |err| {

@@ -69,7 +69,7 @@ pub fn run(gpa: Allocator, io: Io, engine: Engine, overlap: f32) !void {
     }
 
     var buf: [1 << 16]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buf);
+    var stdout = Io.File.stdout().writerStreaming(io, &buf);
     const w = &stdout.interface;
     try w.writeByte('R');
     try w.flush();
