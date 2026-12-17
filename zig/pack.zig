@@ -8,10 +8,9 @@ const std = @import("std");
 pub const Kind = enum(u8) {
     /// Journal lines, whole, from where the request said.
     journal = 'J',
-    /// A track's style embedding, named by its id on the server.
+    /// A track's CLAP embedding, named by its id on the server ('L', the
+    /// label model's, is no more).
     embedding = 'E',
-    /// A track's label embedding, named by its id on the server.
-    label = 'L',
     /// A file of .seyir/beats, by its name there.
     beats = 'B',
     /// A file of .seyir/sections, by its name there.

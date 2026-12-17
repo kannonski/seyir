@@ -13,7 +13,6 @@ const tools = .{
     .{ "stems", @import("stems/main.zig") },
     .{ "beats", @import("stems/beats.zig") },
     .{ "styles", @import("stems/styles.zig") },
-    .{ "moods", @import("stems/moods.zig") },
     .{ "sections", @import("stems/sections.zig") },
 };
 

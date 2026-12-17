@@ -41,7 +41,9 @@ seyir with a modified copy.
 | [Beat This!](https://github.com/CPJKU/beat_this), © 2024 Institute of Computational Perception, JKU Linz | `zig/stems/beatthis.zig` | MIT |
 | [All-In-One](https://github.com/mir-aidj/all-in-one), © 2023 Taejun Kim | `zig/stems/allin1.zig` | MIT |
 | [Music Source Separation Training](https://github.com/ZFTurbo/Music-Source-Separation-Training), © 2024 Roman Solovyev, and [SCNet](https://github.com/starrytong/SCNet), © 2024 starrytong | `zig/stems/scnet.zig` | MIT |
-| [Transformers](https://github.com/huggingface/transformers) Audio Spectrogram Transformer, © The HuggingFace Team | `zig/stems/maest.zig` | Apache-2.0 |
+| [CLAP](https://github.com/LAION-AI/CLAP), LAION | `zig/stems/clap.zig` (its HTSAT-base audio encoder and front end) | CC0-1.0 |
+| [Swin Transformer](https://github.com/microsoft/Swin-Transformer), © Microsoft Corporation | `zig/stems/clap.zig` (the shifted-window attention CLAP's encoder is built on) | MIT |
+| [torchlibrosa](https://github.com/qiuqiangkong/torchlibrosa), © 2018-2021 Qiuqiang Kong | `zig/stems/clap.zig` (spectrogram and mel bands) | MIT |
 
 ## Model weights (downloaded or bundled, not in this repository)
 
@@ -50,25 +52,26 @@ seyir with a modified copy.
 | SCNet Roformer (`scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt`), Roman Solovyev | MIT | anything, with the notice |
 | Beat This! `final0`, JKU Linz | MIT | anything, with the notice |
 | All-In-One folds, Taejun Kim | MIT | anything, with the notice |
-| MAEST `discogs-maest-30s-pw-129e-519l`, MTG, Universitat Pompeu Fabra | CC BY-NC-SA 4.0 | non-commercial use, with credit |
-| Essentia EffNet-Discogs, its label model and heads, MTG, Universitat Pompeu Fabra | CC BY-NC-SA 4.0 (the models page; the LICENSE file beside them says CC BY-NC-ND 4.0) | non-commercial use, with credit, unmodified |
-
-The MAEST and Essentia models give seyir its styles, moods and labels. A
-build that ships them may be shared for free, not sold; MTG offers a
-licence for commercial use.
+| CLAP `music_audioset_epoch_15_esc_90.14`, LAION: its audio half, as `scripts/clap-audio.py` cuts it (kept on seyir's `weights-1` release) | CC0-1.0 | anything |
 
 ## seyir's own weights (in this repository)
 
 | Weights | Licence | What it allows |
 |---|---|---|
-| `zig/sound64.bin`, the 64 axes a track's sound is kept on | CC BY-NC-SA 4.0 | non-commercial use, with credit, derivatives under the same licence |
+| `zig/stems/clap_heads.bin`, the styles, voice and moods read off CLAP's embedding | CC BY-SA 4.0 | anything, with credit, derivatives under the same licence |
+| `zig/sound64.bin`, the 64 axes a track's sound is kept on | CC BY-SA 4.0 | the same |
 
 The key detector's weights, `zig/keynet.bin`, are S-KEY's own (Deezer, MIT,
 above), exported unchanged by `scripts/skey-keynet.py`.
 
-The sound axes are the principal axes of MAEST's embeddings (CC BY-NC-SA
-4.0) over 3,077 reference tracks, with their mean and spread, so they carry
-MAEST's licence too; they go with the styles if MAEST is ever replaced.
+Both are made by `scripts/clap-heads.py` from CLAP's embeddings of openly
+licensed tracks only (CC0, public domain, CC BY, CC BY-SA): 3,000 from the
+Free Music Archive dataset (Defferrard et al., ISMIR 2017; its metadata CC BY
+4.0), their genres as styles, credited by `train/fma.py`'s tracks.tsv; and
+2,939 from netlabel releases at the Internet Archive, their subject tags as
+styles. The voice head learns which of the FMA tracks are sung from SCNet's
+vocal stem (above). The moods come from CLAP's own text half, prompts written
+for seyir.
 
 ## Licence texts
 
@@ -141,4 +144,6 @@ POSSIBILITY OF SUCH DAMAGE.
 
 Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0 ·
 LGPL-2.1: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html ·
-CC BY-NC-SA 4.0: https://creativecommons.org/licenses/by-nc-sa/4.0/
+CC0-1.0: https://creativecommons.org/publicdomain/zero/1.0/ ·
+CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/ ·
+CC BY 4.0 (the FMA dataset's metadata): https://creativecommons.org/licenses/by/4.0/

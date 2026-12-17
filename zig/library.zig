@@ -93,6 +93,8 @@ pub const Library = struct {
 
     journal: ?Io.File = null,
     journal_len: u64 = 0,
+    /// The journal's lines read so far are `model`'s (its V line).
+    clap_lines: bool = false,
     journal_lock: Io.Mutex = .init,
 
     /// Embeddings, `embedding_size` float16 at id × `record`; mapped while
@@ -102,15 +104,6 @@ pub const Library = struct {
     /// Guards the map and the per-dimension sums `alike` standardizes with.
     emb_lock: Io.Mutex = .init,
     stats: ?*Stats = null,
-    /// The label model's embeddings (labels.f16), `label_size` float16 at
-    /// id × `label_record`, as `emb_file`; under `emb_lock` too.
-    lab_file: ?Io.File = null,
-    lab_map: []align(std.heap.page_size_min) const u8 = &.{},
-    lab_stats: ?*LabelStats = null,
-    /// Tracks with moods but no label embedding, their moods found again for
-    /// one; and set once the tools turn out to have no label model.
-    relabel: std.DynamicBitSetUnmanaged = .{},
-    no_labels: std.atomic.Value(bool) = .init(false),
     /// The embedded tracks' `Sound`s by id, once `stats` are summed, and the
     /// basis they are made with; guarded by `emb_lock`, as is `jc`.
     sounds: std.ArrayList(Sound) = .empty,
@@ -216,8 +209,6 @@ pub const Library = struct {
         beat: u8 = 0,
         /// Its average bitrate in kb/s (tags.kbps); 0 not read yet.
         kbps: u16 = 0,
-        /// Its label model embedding is in labels.f16.
-        labelled: bool = false,
         /// Its file's modification time (ns) when the tags were read; 0
         /// unknown. A walk that finds the file changed since reads them again.
         tag_time: i64 = 0,
@@ -227,7 +218,7 @@ pub const Library = struct {
     pub const kbps_lossless = seyir_tags.kbps_lossless;
     pub const kbps_unknown = seyir_tags.kbps_unknown;
 
-    /// seyir-moods' columns, in order.
+    /// seyir-styles' feels (--moods), in order.
     pub const Feel = enum { voice, bright, dance, happy, sad, aggressive, relaxed, party };
     const mood_feels = [_]Feel{ .happy, .sad, .aggressive, .relaxed, .party };
     /// A track's mood (1 + its index in `mood_feels`), tone (dark, bright) and
@@ -236,10 +227,9 @@ pub const Library = struct {
     const feels_n = std.enums.values(Feel).len;
     const no_feel: u8 = 255;
 
-    /// What runs the models: seyir-styles and seyir-moods.
+    /// What runs the models: seyir-styles.
     pub const Tools = struct {
         styles: ?[]const []const u8 = null,
-        moods: ?[]const []const u8 = null,
         /// seyir-beats and seyir-sections, and where their files go, named by
         /// the hash of the audio as the decks find them.
         beats: ?Prep = null,
@@ -349,16 +339,12 @@ pub const Library = struct {
     /// Styles scored less are not shown, nor matched.
     const min_score: u8 = 50;
 
-    pub const embedding_size = 2304;
+    /// What seyir-styles runs: the journal's V line.
+    const model = "clap";
+    /// CLAP's (seyir-styles --embed).
+    pub const embedding_size = 512;
     pub const record = 2 * embedding_size;
     const embedding_b64 = std.base64.standard.Encoder.calcSize(record);
-
-    /// Essentia's Discogs label model's embedding (EffNet, contrastive on
-    /// record labels): with the sound, the picks' best second cue (README,
-    /// Journey).
-    pub const label_size = 1280;
-    pub const label_record = 2 * label_size;
-    const label_b64 = std.base64.standard.Encoder.calcSize(label_record);
 
     fn StatsOf(comptime n: usize) type {
         return struct {
@@ -368,7 +354,6 @@ pub const Library = struct {
         };
     }
     const Stats = StatsOf(embedding_size);
-    const LabelStats = StatsOf(label_size);
 
     const exts = [_][]const u8{ ".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".aac", ".ogg", ".opus", ".alac" };
 
@@ -399,10 +384,6 @@ pub const Library = struct {
         };
         if (l.journal != null) l.emb_file = cwd.createFile(io, epath, .{ .read = true, .truncate = false }) catch null;
         if (l.emb_file == null) l.emb_file = cwd.openFile(io, epath, .{}) catch null;
-        const lpath = try std.fs.path.join(gpa, &.{ cache, "labels.f16" });
-        defer gpa.free(lpath);
-        if (l.journal != null) l.lab_file = cwd.createFile(io, lpath, .{ .read = true, .truncate = false }) catch null;
-        if (l.lab_file == null) l.lab_file = cwd.openFile(io, lpath, .{}) catch null;
 
         const data = cwd.readFileAlloc(io, jpath, gpa, .unlimited) catch |err| switch (err) {
             error.FileNotFound => try gpa.alloc(u8, 0),
@@ -414,67 +395,20 @@ pub const Library = struct {
         try l.replay(data[0..whole]);
         l.journal_len = whole;
         if (whole < data.len) if (l.journal) |f| f.setLength(io, whole) catch {};
+        if (!l.clap_lines and l.journal != null) {
+            l.append("V\t" ++ model ++ "\n");
+            l.clap_lines = true;
+        }
         if (new_journal) l.import(cache);
-        try l.markRelabel();
         l.recount();
         return l;
     }
 
-    /// The tracks with moods but no label embedding lose their moods' flag,
-    /// so the moods pass finds both for them.
-    fn markRelabel(l: *Library) !void {
-        if (l.lab_file == null or l.journal == null) return;
-        const t = l.tracks.slice();
-        try l.relabel.resize(l.gpa, t.len, false);
-        // Not those whose moods could not be found: nor could their label.
-        for (t.items(.flags), t.items(.labelled), t.items(.feels), 0..) |*f, lab, v, i| if (!lab and f.* & Flag.mooded != 0 and v[0] != no_feel) {
-            f.* &= ~Flag.mooded;
-            l.relabel.set(i);
-        };
-    }
-
-    /// The tools have no label model: the tracks `markRelabel` took keep the
-    /// moods they had.
-    fn noLabels(l: *Library) void {
-        if (l.no_labels.swap(true, .acq_rel)) return;
-        l.lock.lockSharedUncancelable(l.io);
-        defer l.lock.unlockShared(l.io);
-        var it = l.relabel.iterator(.{});
-        while (it.next()) |i| _ = @atomicRmw(u16, l.flagsPtr(@intCast(i)), .Or, Flag.mooded, .acq_rel);
-        log.info("no label model: the picks go by sound and style", .{});
-    }
-
-    /// The label model's embedding of track `id`, base64 float16 as the
-    /// tools print it; empty: the tools have no label model.
-    fn keepLabel(l: *Library, id: u32, b64: []const u8) void {
-        if (b64.len == 0) return l.noLabels();
-        const f = l.lab_file orelse return;
-        if (b64.len != label_b64) return;
-        var e: [label_record]u8 align(8) = undefined;
-        std.base64.standard.Decoder.decode(&e, b64) catch return;
-        f.writePositionalAll(l.io, &e, @as(u64, id) * label_record) catch |err| {
-            log.warn("labels: {t}", .{err});
-            return;
-        };
-        {
-            l.emb_lock.lockUncancelable(l.io);
-            defer l.emb_lock.unlock(l.io);
-            if (l.lab_stats) |s| addStats(s, @as([]const f16, @alignCast(std.mem.bytesAsSlice(f16, &e))));
-        }
-        l.setLabelled(id);
-        l.appendFmt("N\t{d}\n", .{id});
-    }
-
-    fn setLabelled(l: *Library, id: u32) void {
-        l.lock.lockSharedUncancelable(l.io);
-        defer l.lock.unlockShared(l.io);
-        if (id < l.paths.items.len) l.tracks.items(.labelled)[id] = true;
-    }
-
     /// Into `to`, the folder a library keeps itself in, what `from` (where
     /// seyir kept every library's) knows of the tracks under `root`, by
-    /// path under it, with their embeddings and lists; `from` is left as
-    /// it was. False when `to` knows something already, or `from` nothing.
+    /// path under it, with their embeddings and lists (not another model's
+    /// styles and moods); `from` is left as it was. False when `to` knows
+    /// something already, or `from` nothing.
     pub fn adopt(gpa: Allocator, io: Io, root: []const u8, from: []const u8, to: []const u8) !bool {
         const cwd = Io.Dir.cwd();
         var src_dir = cwd.openDir(io, from, .{}) catch return false;
@@ -494,11 +428,6 @@ pub const Library = struct {
         defer if (src) |f| f.close(io);
         const dst = try dst_dir.createFile(io, "library.f16", .{ .read = true });
         defer dst.close(io);
-        const lab_src = src_dir.openFile(io, "labels.f16", .{}) catch null;
-        defer if (lab_src) |f| f.close(io);
-        const lab_dst = try dst_dir.createFile(io, "labels.f16", .{ .read = true });
-        defer lab_dst.close(io);
-        var lab_rec: [label_record]u8 = undefined;
         // Old ids to new; none: not under the root, or a path twice.
         var map: std.ArrayList(u32) = .empty;
         defer map.deinit(gpa);
@@ -509,6 +438,7 @@ pub const Library = struct {
         const w = &out.writer;
         var next: u32 = 0;
         var rec: [record]u8 = undefined;
+        var clap = false;
         const whole = if (std.mem.lastIndexOfScalar(u8, data, '\n')) |n| n + 1 else 0;
         var lines = std.mem.splitScalar(u8, data[0..whole], '\n');
         while (lines.next()) |line| {
@@ -524,6 +454,12 @@ pub const Library = struct {
                 } else try map.append(gpa, none);
                 continue;
             }
+            if (line[0] == 'V') {
+                clap = std.mem.eql(u8, rest, model);
+                try w.print("{s}\n", .{line});
+                continue;
+            }
+            if (!clap and (line[0] == 'S' or line[0] == 'M')) continue;
             const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
             const old = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
             if (old >= map.items.len or map.items[old] == none) continue;
@@ -541,13 +477,7 @@ pub const Library = struct {
                     continue;
                 }
             }
-            if (line[0] == 'N') {
-                // Not copied: found again with the moods.
-                const f = lab_src orelse continue;
-                const n = f.readPositionalAll(io, &lab_rec, @as(u64, old) * label_record) catch continue;
-                if (n < label_record) continue;
-                lab_dst.writePositionalAll(io, &lab_rec, @as(u64, id) * label_record) catch continue;
-            }
+            if (line[0] == 'N') continue;
             try w.print("{c}\t{d}{s}\n", .{ line[0], id, tail });
         }
         // The journal last: the embeddings it tells of are there first.
@@ -577,10 +507,6 @@ pub const Library = struct {
         if (l.emb_file) |f| f.close(l.io);
         seyir.platform.unmap(gpa, l.emb_map);
         if (l.stats) |s| gpa.destroy(s);
-        if (l.lab_file) |f| f.close(l.io);
-        seyir.platform.unmap(gpa, l.lab_map);
-        if (l.lab_stats) |s| gpa.destroy(s);
-        l.relabel.deinit(gpa);
         if (l.basis) |b| gpa.destroy(b);
         l.stems_want.deinit(gpa);
         l.stems_have.deinit(gpa);
@@ -1020,7 +946,7 @@ pub const Library = struct {
         if (n > 0) log.info("bitrates of {d} tracks read in {d:.0} s", .{ n, @as(f64, @floatFromInt(t0.untilNow(l.io, .awake).toNanoseconds())) / 1e9 });
     }
 
-    /// seyir-moods' probabilities, "0.123\t…" (empty: could not be had).
+    /// The feels' probabilities, "0.123\t…" (empty: could not be had).
     fn parseFeels(text: []const u8) [feels_n]u8 {
         var v: [feels_n]u8 = @splat(no_feel);
         var it = std.mem.splitScalar(u8, text, '\t');
@@ -1120,7 +1046,10 @@ pub const Library = struct {
     //                          read: a walk that finds it later, or none,
     //                          reads them again
     //   M id voice bright dance happy sad aggressive relaxed party
-    //                          seyir-moods' probabilities (none: could not be)
+    //                          seyir-styles' feels (none: could not be)
+    //   V model                the S and M lines after it are that model's;
+    //                          those of another (MAEST's and EffNet's before
+    //                          "clap") are not read, their tracks done again
     //   B id bpm hex           seyir-beats' beats kept, their bpm (0: the
     //                          analysis' stands) and the hash of the audio
     //                          they are kept under (-: none)
@@ -1174,7 +1103,9 @@ pub const Library = struct {
                 const bpm = std.fmt.parseFloat(f32, f.next() orelse return) catch return;
                 l.setAnalysis(id, bpm, camelotCode(f.next() orelse return));
             },
+            'V' => l.clap_lines = std.mem.eql(u8, rest, model),
             'S' => {
+                if (!l.clap_lines) return;
                 var f = std.mem.splitScalar(u8, rest, '\t');
                 const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
                 const e = f.next() orelse return;
@@ -1194,11 +1125,11 @@ pub const Library = struct {
                 l.setTags(id, year, w.buffered());
             },
             'M' => {
+                if (!l.clap_lines) return;
                 const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
                 const id = std.fmt.parseInt(u32, rest[0..tab], 10) catch return;
                 l.setFeels(id, parseFeels(if (tab < rest.len) rest[tab + 1 ..] else ""));
             },
-            'N' => l.setLabelled(std.fmt.parseInt(u32, rest, 10) catch return),
             'B' => {
                 var f = std.mem.splitScalar(u8, rest, '\t');
                 const id = std.fmt.parseInt(u32, f.next() orelse return, 10) catch return;
@@ -1272,7 +1203,8 @@ pub const Library = struct {
         return id;
     }
 
-    /// What seyir kept before the journal: library.tsv and styles.tsv.
+    /// What seyir kept before the journal: library.tsv (its styles.tsv was
+    /// MAEST's, found again).
     fn import(l: *Library, cache: []const u8) void {
         const gpa = l.gpa;
         const cwd = Io.Dir.cwd();
@@ -1292,19 +1224,6 @@ pub const Library = struct {
                 l.setAnalysis(id, bpm, camelotCode(cam));
                 l.appendFmt("A\t{d}\t{d:.2}\t{s}\n", .{ id, bpm, camelotName(camelotCode(cam)) });
                 n += 1;
-            }
-        } else |_| {}
-        const sp = std.fs.path.join(gpa, &.{ cache, "styles.tsv" }) catch return;
-        defer gpa.free(sp);
-        if (cwd.readFileAlloc(l.io, sp, gpa, .unlimited)) |data| {
-            defer gpa.free(data);
-            var lines = std.mem.tokenizeScalar(u8, data, '\n');
-            while (lines.next()) |line| {
-                // styles, embedding (base64 float16, or empty), path
-                const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
-                const tab2 = std.mem.indexOfScalarPos(u8, line, tab + 1, '\t') orelse continue;
-                const id = l.getOrAdd(line[tab2 + 1 ..]) catch continue;
-                l.classified(id, line[0..tab], line[tab + 1 .. tab2]);
             }
         } else |_| {}
         if (n > 0) log.info("imported {d} analysed tracks from {s}", .{ n, lp });
@@ -1518,17 +1437,28 @@ pub const Library = struct {
     /// What a server sent beside its lines: embeddings, by its ids.
     pub const Sent = struct {
         embeddings: *const std.AutoHashMapUnmanaged(u32, []const u8),
-        labels: *const std.AutoHashMapUnmanaged(u32, []const u8),
     };
+
+    /// Whether journal `lines` end on `model`'s styles and moods (their last
+    /// V line names it).
+    pub fn modelLines(lines: []const u8) bool {
+        var clap = false;
+        var it = std.mem.splitScalar(u8, lines, '\n');
+        while (it.next()) |line| if (line.len > 2 and line[0] == 'V' and line[1] == '\t') {
+            clap = std.mem.eql(u8, line[2..], model);
+        };
+        return clap;
+    }
 
     /// Server `server`'s journal lines, from where this home last read it,
     /// made this home's: its tracks added as //server/path, each line told
     /// with this home's ids (`map`: theirs to ours, grown by its tracks),
     /// applied and kept. The embeddings it `sent` go to our ids before the
     /// lines that tell of them; the files named by the audio (beats,
-    /// sections) are in place already. Read again from the same place, the
-    /// same lines change nothing.
-    pub fn follow(l: *Library, server: []const u8, lines: []const u8, map: *std.ArrayList(u32), sent: Sent) !void {
+    /// sections) are in place already. Its styles and moods only where its
+    /// lines so far are `model`'s (`theirs`, kept across calls by its V
+    /// lines). Read again from the same place, the same lines change nothing.
+    pub fn follow(l: *Library, server: []const u8, lines: []const u8, map: *std.ArrayList(u32), sent: Sent, theirs: *bool) !void {
         const gpa = l.gpa;
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(gpa);
@@ -1544,6 +1474,11 @@ pub const Library = struct {
                 try map.append(gpa, if (p) |x| l.lookup(x) orelse try l.getOrAdd(x) else none);
                 continue;
             }
+            if (line[0] == 'V') {
+                theirs.* = std.mem.eql(u8, rest, model);
+                continue;
+            }
+            if (!theirs.* and (line[0] == 'S' or line[0] == 'M')) continue;
             const tab = std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len;
             const sid = std.fmt.parseInt(u32, rest[0..tab], 10) catch continue;
             if (sid >= map.items.len or map.items[sid] == none) continue;
@@ -1567,10 +1502,7 @@ pub const Library = struct {
                         try out.print(gpa, "S\t{d}\t0{s}\n", .{ id, after[2..] });
                     } else try out.print(gpa, "S\t{d}{s}\n", .{ id, after });
                 },
-                'N' => {
-                    if (!l.keepLabelBytes(id, sent.labels.get(sid) orelse "")) continue;
-                    try out.print(gpa, "N\t{d}\n", .{id});
-                },
+                'N' => continue,
                 // Its stems stay on the server.
                 'C' => try out.print(gpa, "C\t{d}{s}\n", .{ id, if (std.mem.eql(u8, after, "\t+")) "" else after }),
                 else => try out.print(gpa, "{c}\t{d}{s}\n", .{ line[0], id, after }),
@@ -1606,22 +1538,6 @@ pub const Library = struct {
         return true;
     }
 
-    /// A server's label embedding of track `id`; false if none.
-    fn keepLabelBytes(l: *Library, id: u32, bytes: []const u8) bool {
-        const f = l.lab_file orelse return false;
-        if (bytes.len != label_record) return false;
-        var e: [label_record]u8 align(8) = undefined;
-        @memcpy(&e, bytes);
-        f.writePositionalAll(l.io, &e, @as(u64, id) * label_record) catch |err| {
-            log.warn("labels: {t}", .{err});
-            return false;
-        };
-        l.emb_lock.lockUncancelable(l.io);
-        defer l.emb_lock.unlock(l.io);
-        if (l.lab_stats) |s| addStats(s, @as([]const f16, @alignCast(std.mem.bytesAsSlice(f16, &e))));
-        return true;
-    }
-
     // ── the walk, and the work it leaves ────────────────
 
     fn background(l: *Library, tools: Tools) Io.Cancelable!void {
@@ -1643,7 +1559,7 @@ pub const Library = struct {
                 break;
             };
         }
-        if (tools.styles != null or tools.moods != null) l.tasks.concurrent(l.io, modelWorker, .{ l, tools }) catch |err| log.warn("styles: {t}", .{err});
+        if (tools.styles != null) l.tasks.concurrent(l.io, modelWorker, .{ l, tools }) catch |err| log.warn("styles: {t}", .{err});
         l.tasks.concurrent(l.io, kbpsWorker, .{l}) catch |err| log.warn("bitrates: {t}", .{err});
         if (tools.beats) |p| l.beats_dir = p.dir;
         if (tools.beats != null or tools.sections != null) {
@@ -1960,11 +1876,10 @@ pub const Library = struct {
     }
 
     /// seyir-styles on up to `per_run` tracks at a time, so that the model is
-    /// loaded once for many, with their moods from the same decoded audio
-    /// while seyir-moods is there; then seyir-moods on the tracks left without.
+    /// loaded once for many: their styles, sound and moods from one pass.
     fn modelWorker(l: *Library, tools: Tools) Io.Cancelable!void {
         l.sumEmbeddings() catch |err| log.warn("embeddings: {t}", .{err});
-        l.sumLabels() catch |err| log.warn("labels: {t}", .{err});
+        const exe = tools.styles orelse return;
         const per_run = 64;
         const gpa = l.gpa;
         var argv: std.ArrayList([]const u8) = .empty;
@@ -1974,40 +1889,30 @@ pub const Library = struct {
         // Per track of the batch: its moods are this run's to find.
         var felt: std.ArrayList(bool) = .empty;
         defer felt.deinit(gpa);
-        var styles = tools.styles;
-        var moods = tools.moods;
-        while (styles != null or moods != null) {
+        while (true) {
             if (l.stopped(.styles) or !l.mayRun(.heavy)) {
                 try l.io.sleep(.fromSeconds(1), .awake);
                 continue;
             }
-            const both = styles != null;
-            const exe = styles orelse moods.?;
             batch.clearRetainingCapacity();
             felt.clearRetainingCapacity();
             argv.clearRetainingCapacity();
             argv.appendSlice(gpa, exe) catch return;
-            argv.appendSlice(gpa, if (!both) &.{ "--patches", mood_patches, "--label" } else if (moods != null) &.{ "--top", "5", "--embed", "--moods", mood_patches, "--label" } else &.{ "--top", "5", "--embed" }) catch return;
+            argv.appendSlice(gpa, &.{ "--top", "5", "--embed", "--moods" }) catch return;
             while (batch.items.len < per_run) {
-                const id = (if (both)
-                    l.claim(Flag.styled, Flag.claimed_styles, &l.next_styles)
-                else
-                    l.claim(Flag.mooded, Flag.claimed_moods, &l.next_moods)) orelse break;
+                const id = l.claim(Flag.styled, Flag.claimed_styles, &l.next_styles) orelse break;
                 batch.append(gpa, id) catch return;
-                felt.append(gpa, both and moods != null and l.take(id, 0, Flag.mooded, Flag.claimed_moods)) catch return;
+                felt.append(gpa, l.take(id, 0, Flag.mooded, Flag.claimed_moods)) catch return;
                 argv.append(gpa, l.path(id)) catch return;
             }
-            const ran = if (batch.items.len == 0)
-                error.NothingLeft
-            else if (both) l.styleRun(argv.items, batch.items, if (moods != null) felt.items else null) else l.moodRun(argv.items, batch.items);
-            ran catch |err| {
+            if (batch.items.len == 0) return;
+            l.styleRun(argv.items, batch.items, felt.items) catch |err| {
                 if (err == error.Canceled) return error.Canceled;
                 if (err == error.Stopped) continue;
-                const which = if (both) "styles" else "moods";
                 if (err == error.FileNotFound) {
-                    log.warn("no {s}: {s} not found (zig build {s})", .{ which, exe[0], which });
-                } else if (err != error.NothingLeft) log.warn("{s}: {s}: {t}", .{ which, exe[0], err });
-                if (both) styles = null else moods = null;
+                    log.warn("no styles: {s} not found (zig build styles)", .{exe[0]});
+                } else log.warn("styles: {s}: {t}", .{ exe[0], err });
+                return;
             };
         }
     }
@@ -2057,45 +1962,6 @@ pub const Library = struct {
         l.next_styles.store(0, .monotonic);
         l.next_moods.store(0, .monotonic);
         return error.Stopped;
-    }
-
-    /// Patches seyir-moods takes of a track, spread over it.
-    const mood_patches = "64";
-
-    fn moodRun(l: *Library, argv: []const []const u8, batch: []const u32) !void {
-        const io = l.io;
-        var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .inherit });
-        defer child.kill(io);
-        var stop = l.stopWith(&child);
-        defer if (stop) |*f| f.cancel(io) catch {};
-        var buf: [16 << 10]u8 = undefined;
-        var r = child.stdout.?.reader(io, &buf);
-        var answered: std.DynamicBitSetUnmanaged = try .initEmpty(l.gpa, batch.len);
-        defer answered.deinit(l.gpa);
-        while (r.interface.takeDelimiter('\n') catch |err| switch (err) {
-            error.ReadFailed => return r.err orelse error.ReadFailed,
-            else => return err,
-        }) |line| {
-            // path, the probabilities, the label embedding, milliseconds
-            const ms = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
-            var at = std.mem.lastIndexOfScalar(u8, line[0..ms], '\t') orelse continue;
-            const end = at;
-            for (0..feels_n) |_| at = std.mem.lastIndexOfScalar(u8, line[0..at], '\t') orelse break;
-            const id = l.find(line[0..at]) orelse continue;
-            const j = std.mem.indexOfScalar(u32, batch, id) orelse continue;
-            answered.set(j);
-            l.keepLabel(id, line[end + 1 .. ms]);
-            l.setFeels(id, parseFeels(line[at + 1 .. end]));
-            var out: [128]u8 = undefined;
-            l.append(std.fmt.bufPrint(&out, "M\t{d}\t{s}\n", .{ id, line[at + 1 .. end] }) catch continue);
-        }
-        const term = try child.wait(io);
-        if (l.stopped(.styles) or !l.mayRun(.heavy)) return l.unclaimed(batch, &answered);
-        if (!term.success()) return error.SeyirMoodsFailed;
-        for (batch, 0..) |id, j| if (!answered.isSet(j)) {
-            l.setFeels(id, @splat(no_feel));
-            l.appendFmt("M\t{d}\n", .{id});
-        };
     }
 
     // ── the analysis ahead ──────────────────────────────
@@ -2458,8 +2324,8 @@ pub const Library = struct {
         }
     }
 
-    /// `felt`: the run also gives moods (--moods), kept for the tracks set.
-    fn styleRun(l: *Library, argv: []const []const u8, batch: []const u32, felt: ?[]const bool) !void {
+    /// `felt`: the moods (--moods) are kept for the tracks set.
+    fn styleRun(l: *Library, argv: []const []const u8, batch: []const u32, felt: []const bool) !void {
         const io = l.io;
         var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .inherit });
         defer child.kill(io);
@@ -2473,31 +2339,20 @@ pub const Library = struct {
             error.ReadFailed => return r.err orelse error.ReadFailed,
             else => return err,
         }) |line| {
-            // path, styles, embedding, moods and the label embedding if asked
-            // for, milliseconds
-            var end = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
-            var feels: []const u8 = "-";
-            var label: []const u8 = "";
-            if (felt != null) {
-                const b = std.mem.lastIndexOfScalar(u8, line[0..end], '\t') orelse continue;
-                label = line[b + 1 .. end];
-                const m = std.mem.lastIndexOfScalar(u8, line[0..b], '\t') orelse continue;
-                feels = line[m + 1 .. b];
-                end = m;
-            }
-            const e = std.mem.lastIndexOfScalar(u8, line[0..end], '\t') orelse continue;
+            // path, styles, embedding, feels, milliseconds
+            const ms = std.mem.lastIndexOfScalar(u8, line, '\t') orelse continue;
+            const m = std.mem.lastIndexOfScalar(u8, line[0..ms], '\t') orelse continue;
+            const e = std.mem.lastIndexOfScalar(u8, line[0..m], '\t') orelse continue;
             const tab = std.mem.lastIndexOfScalar(u8, line[0..e], '\t') orelse continue;
             const id = l.find(line[0..tab]) orelse continue;
             const j = std.mem.indexOfScalar(u32, batch, id);
             if (j) |k| answered.set(k);
-            l.classified(id, line[tab + 1 .. e], line[e + 1 .. end]);
-            // "-": seyir-styles has no moods to give; seyir-moods will say why.
-            if (j) |k| if (felt) |f| if (f[k] and !std.mem.eql(u8, feels, "-")) {
+            l.classified(id, line[tab + 1 .. e], line[e + 1 .. m]);
+            if (j) |k| if (felt[k]) {
+                const feels = line[m + 1 .. ms];
                 var out: [128]u8 = undefined;
                 const tabbed = out[0..@min(feels.len, out.len)];
                 _ = std.mem.replace(u8, feels[0..tabbed.len], " ", "\t", tabbed);
-                // Empty: shorter than a patch.
-                if (feels.len > 0) l.keepLabel(id, label);
                 l.setFeels(id, parseFeels(tabbed));
                 l.appendFmt("M\t{d}{s}{s}\n", .{ id, if (tabbed.len > 0) "\t" else "", tabbed });
             };
@@ -2509,10 +2364,10 @@ pub const Library = struct {
         for (batch, 0..) |id, j| if (!answered.isSet(j)) {
             l.setStyles(id, "", false);
             l.appendFmt("S\t{d}\t0\t\n", .{id});
-            if (felt) |f| if (f[j]) {
+            if (felt[j]) {
                 l.setFeels(id, @splat(no_feel));
                 l.appendFmt("M\t{d}\n", .{id});
-            };
+            }
         };
     }
 
@@ -3425,7 +3280,6 @@ pub const Library = struct {
         };
     }
     const Likeness = LikenessOf(embedding_size);
-    const LabelLikeness = LikenessOf(label_size);
 
     /// A track's sound in 64 numbers: its embedding standardized as 3,077
     /// reference tracks' (DJ mixes', ~/Music) and put on their 64 main axes.
@@ -3563,11 +3417,9 @@ pub const Library = struct {
     /// What DJs weigh going from one track to the next, in logits, fitted on
     /// 2,021 transitions of 151 real mixes (README, Journey): sound most,
     /// then style and tempo; the same energy and a compatible key next to
-    /// nothing. With the label model's likeness, the sound's weight is
-    /// shared with it, and tempo and style count half as much.
-    const Weights = struct { sound: f32, label: f32, tempo: f32, style: f32 };
-    const learned: Weights = .{ .sound = 6.4, .label = 0, .tempo = -14, .style = 2.5 };
-    const learned_labels: Weights = .{ .sound = 3.4, .label = 3.2, .tempo = -6, .style = 1.3 };
+    /// nothing. Fitted on MAEST's sound and styles, kept for CLAP's.
+    const Weights = struct { sound: f32, tempo: f32, style: f32 };
+    const learned: Weights = .{ .sound = 6.4, .tempo = -14, .style = 2.5 };
     /// A track with no styles yet, as alike as two tracks in tempo usually are.
     const unknown_style: f32 = 0.3;
     /// On top, how hard an intent pushes the energy, the tempo it aims at
@@ -3641,22 +3493,8 @@ pub const Library = struct {
         }
         const map_n = if (likeable) l.emb_map.len / record else 0;
         const near: ?Near = if (likeable) Near.init(l, ref) else null;
-        const llk = try gpa.create(LabelLikeness);
-        defer gpa.destroy(llk);
-        var lab_mapped = false;
-        defer if (lab_mapped) l.unmapLabels();
-        var labelled = false;
-        if (likeable and t.items(.labelled)[ref] and l.lab_stats != null and l.lab_stats.?.count > 1) {
-            try l.mapLabels();
-            lab_mapped = true;
-            if ((@as(usize, ref) + 1) * label_record <= l.lab_map.len) {
-                llk.init(l.lab_stats.?, l.labelOf(ref));
-                labelled = true;
-            }
-        }
-        const lab_n = if (labelled) l.lab_map.len / label_record else 0;
 
-        const sc: Scorer = .{ .t = t, .jc = jc, .course = course, .aim = aimOf(course.go), .ref = ref, .played = &played, .w = if (labelled) learned_labels else learned };
+        const sc: Scorer = .{ .t = t, .jc = jc, .course = course, .aim = aimOf(course.go), .ref = ref, .played = &played, .w = learned };
         // Mixed out where it ends, the next one in where it starts.
         const rbpm = tempoAt(t, ref, 1);
         const kept = try gpa.alloc(Cand, if (near != null or !likeable) @min(keep, count) else count);
@@ -3677,13 +3515,11 @@ pub const Library = struct {
             if (course.tempo == .near and @abs(off) * rbpm > near_bpm + 0.01) continue;
             const embedded = f & Flag.embedded != 0 and id < map_n;
             const sim: f32 = if (!embedded) 0 else if (near) |*nr| nr.of(l, id) orelse lk.of(l.embedding(id)) else lk.of(l.embedding(id));
-            // The label's likeness, as the sound's till the best are scored again.
-            best.offer(.{ .id = id, .score = sc.score(id, off, sim, sim, false), .embedded = embedded });
+            best.offer(.{ .id = id, .score = sc.score(id, off, sim, false), .embedded = embedded });
         };
         for (best.items[0..best.n]) |*c| {
             const sim: f32 = if (c.embedded) lk.of(l.embedding(c.id)) else 0;
-            const lab = if (c.id < lab_n and t.items(.labelled)[c.id]) llk.of(l.labelOf(c.id)) else sim;
-            c.score = sc.score(c.id, bpmOff(tempoAt(t, c.id, 0), rbpm), sim, lab, true);
+            c.score = sc.score(c.id, bpmOff(tempoAt(t, c.id, 0), rbpm), sim, true);
         }
         const ranked = best.sorted();
         const picks = try gpa.alloc(Cand, @min(n, ranked.len));
@@ -4004,10 +3840,9 @@ pub const Library = struct {
         played: *const std.DynamicBitSetUnmanaged,
         w: Weights,
 
-        /// Track `id`'s, `off` from the tempo, `sim` its sound's likeness and
-        /// `lab` its label's; `full`: the same song's and artist's too (their
-        /// tags are slower).
-        fn score(sc: *const Scorer, id: u32, off: f32, sim: f32, lab: f32, comptime full: bool) f32 {
+        /// Track `id`'s, `off` from the tempo, `sim` its sound's likeness;
+        /// `full`: the same song's and artist's too (their tags are slower).
+        fn score(sc: *const Scorer, id: u32, off: f32, sim: f32, comptime full: bool) f32 {
             const t = sc.t;
             const ref = sc.ref;
             const aim = sc.aim;
@@ -4030,9 +3865,9 @@ pub const Library = struct {
             // Nor the tempo much the other way.
             if (aim.off * off < 0 and @abs(off) > 0.02) sum -= 1;
             if (course.go == .@"switch") {
-                sum += 0.5 * (w.sound * sim + w.label * lab) + 0.8 - 1.6 * style;
+                sum += 0.5 * w.sound * sim + 0.8 - 1.6 * style;
             } else {
-                sum += w.sound * sim + w.label * lab + w.style * style;
+                sum += w.sound * sim + w.style * style;
             }
             if (course.key == .mix) sum += @as(f32, if (keysMix(t.items(.key)[id], t.items(.key)[ref])) 1 else -1);
             const voice = t.items(.feels)[id][@intFromEnum(Feel.voice)];
@@ -4184,7 +4019,7 @@ pub const Library = struct {
                 if (c.embedded) for (chosen[0..j]) |q| {
                     if (best[q].embedded) near = @max(near, dotUnits(&units[i], &units[q]));
                 };
-                const sc = c.score - 0.5 * (w.sound + w.label) * near;
+                const sc = c.score - 0.5 * w.sound * near;
                 if (sc > top) {
                     top = sc;
                     at = i;
@@ -4463,60 +4298,6 @@ pub const Library = struct {
         l.sounds.deinit(gpa);
         l.sounds = sounds;
         if (s.count > 0) log.info("{d} embeddings summed in {d} ms", .{ s.count, @divTrunc(t0.untilNow(io, .awake).toNanoseconds(), std.time.ns_per_ms) });
-    }
-
-    fn labelOf(l: *const Library, id: u32) []const f16 {
-        return @alignCast(std.mem.bytesAsSlice(f16, l.lab_map[@as(usize, id) * label_record ..][0..label_record]));
-    }
-
-    /// Maps labels.f16; the caller holds `emb_lock`.
-    fn mapLabels(l: *Library) !void {
-        const f = l.lab_file orelse return;
-        const size: usize = @intCast(try f.length(l.io));
-        if (size <= l.lab_map.len) return;
-        l.unmapLabels();
-        if (size == 0) return;
-        l.lab_map = try seyir.platform.map(l.gpa, l.io, f, size);
-    }
-
-    fn unmapLabels(l: *Library) void {
-        seyir.platform.unmap(l.gpa, l.lab_map);
-        l.lab_map = &.{};
-    }
-
-    /// `sumEmbeddings`' sums, of the label embeddings.
-    fn sumLabels(l: *Library) !void {
-        const io = l.io;
-        const gpa = l.gpa;
-        const s = try gpa.create(LabelStats);
-        errdefer gpa.destroy(s);
-        s.* = .{};
-        var have: std.DynamicBitSetUnmanaged = .{};
-        defer have.deinit(gpa);
-        {
-            l.lock.lockSharedUncancelable(io);
-            defer l.lock.unlockShared(io);
-            const labelled = l.tracks.items(.labelled);
-            have = try .initEmpty(gpa, labelled.len);
-            for (labelled, 0..) |x, i| if (x) have.set(i);
-        }
-        if (l.lab_file) |f| {
-            const per: usize = 256;
-            const buf = try gpa.alignedAlloc(u8, .@"64", per * label_record);
-            defer gpa.free(buf);
-            var at: usize = 0;
-            while (at < have.bit_length) : (at += per) {
-                const n: usize = @min(per, have.bit_length - at);
-                const got = try f.readPositionalAll(io, buf[0 .. n * label_record], @as(u64, at) * label_record);
-                for (0..@min(n, got / label_record)) |j| if (have.isSet(at + j)) {
-                    addStats(s, @as([]const f16, @alignCast(std.mem.bytesAsSlice(f16, buf[j * label_record ..][0..label_record]))));
-                };
-            }
-        }
-        l.emb_lock.lockUncancelable(io);
-        defer l.emb_lock.unlock(io);
-        if (l.lab_stats) |old| gpa.destroy(old);
-        l.lab_stats = s;
     }
 
     fn addStats(s: anytype, e: []const f16) void {
@@ -5116,42 +4897,30 @@ test "what is learnt survives a restart" {
     try testing.expectEqualSlices(u8, &e, std.mem.sliceAsBytes(l.embedding(1)));
 }
 
-test "label embeddings are kept; moods without one are found again, unless there is no label model" {
-    var t = try TestLib.init(&.{ "music/a.mp3", "music/b.mp3", "music/c.mp3" });
+test "another model's styles and moods are found again; CLAP's are kept" {
+    var t = try TestLib.init(&.{ "music/a.mp3", "music/b.mp3" });
     defer t.deinit();
-    var e: [Library.label_record]u8 = undefined;
-    for (std.mem.bytesAsSlice(f16, &e), 0..) |*x, k| x.* = @floatFromInt(k % 5);
-    var b64: [Library.label_b64]u8 = undefined;
-    _ = std.base64.standard.Encoder.encode(&b64, &e);
     const feels = "0.1\t0.2\t0.3\t0.4\t0.5\t0.6\t0.7\t0.8";
+    try t.tmp.dir.createDirPath(testing.io, "cache");
+    const old = try std.fmt.allocPrint(testing.allocator, "T\t{s}/a.mp3\nT\t{s}/b.mp3\nS\t0\t0\tElectronic---Techno:0.900\nM\t0\t{s}\n", .{ t.root, t.root, feels });
+    defer testing.allocator.free(old);
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "cache/library.journal", .data = old });
     {
         const l = try t.open();
         defer l.deinit();
-        try l.scan();
-        for ([_]u32{ 0, 1 }) |id| {
-            l.setFeels(id, Library.parseFeels(feels));
-            l.appendFmt("M\t{d}\t{s}\n", .{ id, feels });
-        }
-        l.keepLabel(1, &b64);
-        // Its moods not found: nor would its label be.
-        l.setFeels(2, @splat(Library.no_feel));
-        l.appendFmt("M\t{d}\n", .{2});
+        try testing.expect(l.flagsOf(0) & (Library.Flag.styled | Library.Flag.mooded) == 0);
+        l.setStyles(1, "Electronic---House:0.800", false);
+        l.appendFmt("S\t1\t0\tElectronic---House:0.800\n", .{});
+        l.setFeels(1, Library.parseFeels(feels));
+        l.appendFmt("M\t1\t{s}\n", .{feels});
     }
     const l = try t.open();
     defer l.deinit();
-    try testing.expect(!l.tracks.items(.labelled)[0]);
-    try testing.expect(l.tracks.items(.labelled)[1]);
-    try testing.expect(l.flagsOf(0) & Library.Flag.mooded == 0);
-    try testing.expect(l.flagsOf(1) & Library.Flag.mooded != 0);
-    try testing.expect(l.flagsOf(2) & Library.Flag.mooded != 0);
-    try l.sumLabels();
-    try testing.expectEqual(@as(f64, 1), l.lab_stats.?.count);
-    try l.mapLabels();
-    defer l.unmapLabels();
-    try testing.expectEqualSlices(u8, &e, std.mem.sliceAsBytes(l.labelOf(1)));
-    // Tools without the label model print none: the moods stay as they were.
-    l.keepLabel(0, "");
-    try testing.expect(l.flagsOf(0) & Library.Flag.mooded != 0);
+    try testing.expect(l.flagsOf(0) & (Library.Flag.styled | Library.Flag.mooded) == 0);
+    try testing.expect(l.flagsOf(1) & Library.Flag.styled != 0 and l.flagsOf(1) & Library.Flag.mooded != 0);
+    const journal = try t.tmp.dir.readFileAlloc(testing.io, "cache/library.journal", testing.allocator, .unlimited);
+    defer testing.allocator.free(journal);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, journal, "V\tclap\n"));
 }
 
 test "the tempo a track starts and ends at, on its own tempo's octave" {
@@ -5313,6 +5082,8 @@ test "a library adopts what the old cache knew of its tracks, embeddings and lis
     var j: std.ArrayList(u8) = .empty;
     defer j.deinit(gpa);
     try j.print(gpa, "T\t/elsewhere/x.mp3\nT\t{s}/b.mp3\nT\t{s}/a.mp3\nT\t{s}/b.mp3\n", .{ t.root, t.root, t.root });
+    // MAEST's style, before the V line: not adopted.
+    try j.appendSlice(gpa, "S\t1\t1\tElectronic---Disco:0.700\nV\tclap\n");
     try j.appendSlice(gpa, "A\t0\t100.00\t1A\nA\t1\t128.00\t8A\nS\t1\t1\tElectronic---Techno:0.900\nS\t2\t1\tElectronic---House:0.800\nM\t2\nA\t3\t");
     try t.tmp.dir.writeFile(io, .{ .sub_path = "cache/library.journal", .data = j.items });
     var emb: [3 * record]u8 = undefined;
@@ -5329,7 +5100,7 @@ test "a library adopts what the old cache knew of its tracks, embeddings and lis
     try testing.expect(!try Library.adopt(gpa, io, t.root, t.cache, kept));
     const journal = try t.tmp.dir.readFileAlloc(io, "music/.seyir/library.journal", gpa, .unlimited);
     defer gpa.free(journal);
-    try testing.expectEqualStrings("T\tb.mp3\nT\ta.mp3\nA\t0\t128.00\t8A\nS\t0\t1\tElectronic---Techno:0.900\nS\t1\t0\tElectronic---House:0.800\nM\t1\n", journal);
+    try testing.expectEqualStrings("T\tb.mp3\nT\ta.mp3\nV\tclap\nA\t0\t128.00\t8A\nS\t0\t1\tElectronic---Techno:0.900\nS\t1\t0\tElectronic---House:0.800\nM\t1\n", journal);
     const embs = try t.tmp.dir.readFileAlloc(io, "music/.seyir/library.f16", gpa, .unlimited);
     defer gpa.free(embs);
     try testing.expectEqualSlices(u8, emb[record .. 2 * record], embs);
@@ -5353,10 +5124,12 @@ test "a server's tracks join the home: told by our ids, shown unless a folder ha
     var embeddings: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
     defer embeddings.deinit(gpa);
     try embeddings.put(gpa, 2, &e);
-    const labels: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
-    const sent: Library.Sent = .{ .embeddings = &embeddings, .labels = &labels };
-    const theirs = "T\tx/one.mp3\nT\t/elsewhere/two.mp3\nT\tx/three.flac\n" ++
+    const sent: Library.Sent = .{ .embeddings = &embeddings };
+    // An older server's style first: not taken.
+    const theirs = "T\tx/one.mp3\nT\t/elsewhere/two.mp3\nT\tx/three.flac\nS\t0\t0\tElectronic---Disco:0.7\nV\tclap\n" ++
         "H\t0\t00000000000000aa\nH\t2\t00000000000000bb\nA\t1\t99.00\t1A\nA\t2\t124.00\t8A\nS\t2\t1\tElectronic---Techno:0.7\nC\t2\t+\nP\t2\ty/three.flac\n";
+    try testing.expect(Library.modelLines(theirs));
+    try testing.expect(!Library.modelLines(theirs[0..std.mem.indexOf(u8, theirs, "V\t").?]));
     {
         const l = try t.open();
         defer l.deinit();
@@ -5366,8 +5139,10 @@ test "a server's tracks join the home: told by our ids, shown unless a folder ha
         try l.showSources(&.{"srv"});
         var map: std.ArrayList(u32) = .empty;
         defer map.deinit(gpa);
-        try l.follow("srv", theirs, &map, sent);
+        var clap = false;
+        try l.follow("srv", theirs, &map, sent, &clap);
         try testing.expectEqualSlices(u32, &.{ 1, none, 2 }, map.items);
+        try testing.expect(clap and l.flagsOf(1) & Library.Flag.styled == 0 and l.flagsOf(2) & Library.Flag.embedded != 0);
         try testing.expectEqualStrings("//srv/y/three.flac", l.path(2));
         try testing.expectEqual(@as(f32, 124), l.tracks.items(.bpm)[2]);
         try testing.expectEqualStrings("8A", camelotName(l.tracks.items(.key)[2]));
@@ -5380,7 +5155,8 @@ test "a server's tracks join the home: told by our ids, shown unless a folder ha
         try testing.expect(!l.take(2, 0, Library.Flag.analysed | Library.Flag.tagged, Library.Flag.claimed_analysis));
         // Read again from the start: the same tracks.
         map.clearRetainingCapacity();
-        try l.follow("srv", theirs, &map, sent);
+        clap = false;
+        try l.follow("srv", theirs, &map, sent, &clap);
         try testing.expectEqualSlices(u32, &.{ 1, none, 2 }, map.items);
         try testing.expectEqual(@as(usize, 3), l.len());
         try testing.expectEqual(Library.Reach.local, l.reach(0));

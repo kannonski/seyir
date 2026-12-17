@@ -297,7 +297,6 @@ fn play(init: std.process.Init, bundled: bool) !bool {
             server.lists = lists;
             l.start(.{
                 .styles = try tool(init, bundled, "styles"),
-                .moods = try tool(init, bundled, "moods"),
                 .beats = if (beats) |b| .{ .tool = b.tool, .dir = b.path } else null,
                 .sections = if (sections) |c| .{ .tool = c.tool, .dir = c.path } else null,
                 .stems = if (keep_stems) stems_path else null,
@@ -395,7 +394,7 @@ fn serveOnly(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool, root
 /// side, as the work runs them, they slow each other unevenly.
 fn timeEngines(init: std.process.Init, gpa: std.mem.Allocator, bundled: bool) !void {
     const arena = init.arena.allocator();
-    for ([_][]const u8{ "stems", "beats", "styles", "moods", "sections" }) |name| {
+    for ([_][]const u8{ "stems", "beats", "styles", "sections" }) |name| {
         const argv = try std.mem.concat(arena, []const u8, &.{ try tool(init, bundled, name), &.{"--engine"} });
         if (std.process.run(gpa, init.io, .{ .argv = argv, .stdout_limit = .limited(4096), .stderr_limit = .limited(1 << 16) })) |res| {
             defer gpa.free(res.stdout);
@@ -410,7 +409,6 @@ fn serverTools(init: std.process.Init, bundled: bool, kept: []const u8) !Library
     const arena = init.arena.allocator();
     return .{
         .styles = try tool(init, bundled, "styles"),
-        .moods = try tool(init, bundled, "moods"),
         .beats = .{ .tool = try tool(init, bundled, "beats"), .dir = try std.fs.path.join(arena, &.{ kept, "beats" }) },
         .sections = .{ .tool = try tool(init, bundled, "sections"), .dir = try std.fs.path.join(arena, &.{ kept, "sections" }) },
         .marks = try std.fs.path.join(arena, &.{ kept, "marks" }),

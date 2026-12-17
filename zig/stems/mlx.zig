@@ -93,6 +93,7 @@ extern fn mlx_sum_axes(r: *Array, a: Array, axes: [*]const c_int, n: usize, keep
 extern fn mlx_softmax_axis(r: *Array, a: Array, axis: c_int, precise: bool, s: Stream) c_int;
 extern fn mlx_sqrt(r: *Array, a: Array, s: Stream) c_int;
 extern fn mlx_log1p(r: *Array, a: Array, s: Stream) c_int;
+extern fn mlx_log10(r: *Array, a: Array, s: Stream) c_int;
 extern fn mlx_broadcast_to(r: *Array, a: Array, shape: [*]const c_int, n: usize, s: Stream) c_int;
 extern fn mlx_fast_rms_norm(r: *Array, x: Array, w: Array, eps: f32, s: Stream) c_int;
 const OptionalFloat = extern struct { value: f32, has_value: bool };
@@ -435,6 +436,9 @@ pub const Ctx = struct {
     }
     pub fn log1p(ctx: *Ctx, a: Array) Error!Array {
         return ctx.op(mlx_log1p, .{a});
+    }
+    pub fn log10(ctx: *Ctx, a: Array) Error!Array {
+        return ctx.op(mlx_log10, .{a});
     }
     /// x / sqrt(mean(x², last axis) + eps) * w
     pub fn rmsNorm(ctx: *Ctx, x: Array, w: Array, eps: f32) Error!Array {

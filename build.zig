@@ -21,14 +21,12 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run the unit tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = seyir })).step);
-    // The weight readers, MAEST's windows and EffNet's front end are plain Zig; the rest of zig/stems needs MLX.
+    // The weight readers, CLAP's windows and heads are plain Zig; the rest of zig/stems needs MLX.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/torch.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/safetensors.zig"), .target = target }) })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/maest.zig"), .target = target }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/clap.zig"), .target = target }) })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/clap_heads.zig"), .target = target }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/allin1.zig"), .target = target }) })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/onnx.zig"), .target = target }) })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet.zig"), .target = target, .imports = &.{.{ .name = "seyir", .module = seyir }} }) })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/effnet_ort.zig"), .target = target, .imports = &.{.{ .name = "seyir", .module = seyir }} }) })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/stems/lite.zig"), .target = target, .imports = &.{.{ .name = "seyir", .module = seyir }} }) })).step);
 
     const fast = fastModule(b, target);
@@ -95,7 +93,7 @@ pub fn build(b: *std.Build) void {
     // (zig/stems/engine.zig).
     const mlx_prefix = b.option([]const u8, "mlx", "mlx-c install prefix (default /opt/homebrew on macOS; on Linux one built for CUDA, say, else MLX for the CPU is built here; on Windows, ONNX Runtime alone without it)");
     const levels = b.option(bool, "levels", "x86-64 Linux: the tools once a CPU level, in bin/x86-64-v2, -v3 and -v4; seyir starts the highest this CPU runs") orelse false;
-    const tools_step = b.step("tools", "Build the five analysis tools");
+    const tools_step = b.step("tools", "Build the four analysis tools");
     if (levels and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
         for (x86_levels) |l| {
             var query = target.query;
@@ -125,9 +123,8 @@ fn fastModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module
 const tools = [_]struct { name: []const u8, root: []const u8, step: []const u8, about: []const u8 }{
     .{ .name = "seyir-stems", .root = "zig/stems/main.zig", .step = "stems", .about = "Build seyir-stems, SCNet Roformer stems" },
     .{ .name = "seyir-beats", .root = "zig/stems/beats.zig", .step = "beats", .about = "Build seyir-beats, Beat This! beats and downbeats" },
-    .{ .name = "seyir-styles", .root = "zig/stems/styles.zig", .step = "styles", .about = "Build seyir-styles, MAEST music styles" },
+    .{ .name = "seyir-styles", .root = "zig/stems/styles.zig", .step = "styles", .about = "Build seyir-styles, CLAP styles, sound and moods" },
     .{ .name = "seyir-sections", .root = "zig/stems/sections.zig", .step = "sections", .about = "Build seyir-sections, All-In-One song sections" },
-    .{ .name = "seyir-moods", .root = "zig/stems/moods.zig", .step = "moods", .about = "Build seyir-moods, EffNet-Discogs vocals, timbre and moods" },
 };
 
 /// The folders of -Dlevels, as zig/main.zig looks for them.
@@ -359,11 +356,8 @@ fn addApp(b: *std.Build, exe: *std.Build.Step.Compile) void {
 const bundled_files = [_][]const u8{
     "scnet_roformer_fp16_musdb_moises_sdr_9.3759.ckpt",
     "beat_this-final0.ckpt",
-    "maest-519l/model.safetensors",
-    "maest-519l/config.json",
-    "effnet/discogs-effnet-bsdynamic-1.onnx",
-    "effnet/discogs_label_embeddings-effnet-bs64-1.onnx",
-} ++ effnet_heads ++ allin1_folds;
+    "clap/audio.safetensors",
+} ++ allin1_folds;
 
 /// As zig/stems/allin1.zig names them.
 const allin1_folds = [_][]const u8{
@@ -372,16 +366,6 @@ const allin1_folds = [_][]const u8{
     "allin1/harmonix-fold4-1bql5qo0.pth", "allin1/harmonix-fold5-x4z5zeef.pth",
     "allin1/harmonix-fold6-x7t226rq.pth", "allin1/harmonix-fold7-qwwskhg6.pth",
     "allin1/raveform-fold3-mrkbf2f8.pth", "allin1/all-fold0-40pa2vpn.pth",
-};
-
-const effnet_heads = blk: {
-    const heads = [_][]const u8{ "voice_instrumental", "timbre", "danceability", "mood_happy", "mood_sad", "mood_aggressive", "mood_relaxed", "mood_party" };
-    var out: [2 * heads.len][]const u8 = undefined;
-    for (heads, 0..) |h, i| {
-        out[2 * i] = "effnet/" ++ h ++ "-discogs-effnet-1.onnx";
-        out[2 * i + 1] = "effnet/" ++ h ++ "-discogs-effnet-1.json";
-    }
-    break :blk out;
 };
 
 /// The host's page, served from its binary, and MIDI for the controllers.

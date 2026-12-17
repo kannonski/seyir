@@ -107,9 +107,8 @@ fn stemsPick(io: Io, arena: std.mem.Allocator, home: ?[]const u8) ?Backend {
 }
 
 /// Where tool `name` keeps its pick: ~/.cache/seyir/<name>-engine, a line
-/// "<id> <backend> <ms>" for each program that times it (seyir-moods, and
-/// seyir-styles for its --moods), the id being the program's size and time,
-/// so that a new build times again.
+/// "<id> <backend> <ms>" for each program that times it, the id being the
+/// program's size and time, so that a new build times again.
 pub const Kept = struct { path: []const u8, id: []const u8 };
 
 pub fn keptAt(io: Io, arena: std.mem.Allocator, home: ?[]const u8, name: []const u8) ?Kept {

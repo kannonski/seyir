@@ -623,10 +623,7 @@ weigh going from one track to the next, fitted on the real transitions below
 track (6.4 × the sounds-like cosine), its tempo (−14 × how far off), how alike
 their styles are (2.5 × the cosine of their best three styles' scores, 0.3
 for a track not styled yet); the same energy and a compatible key weigh next
-to nothing there. With the label model's likeness of the two (below), the
-weights are sound 3.4, label 3.2, tempo −6 and style 1.3: the sound's weight
-shared, tempo and style counting half as much; a pick with no label yet
-counts its sound's likeness for it. Style as shared or not (+0.55, −0.65) found fewer. On top, the intent pushes the energy (in −1..1: kept
+to nothing there. Style as shared or not (+0.55, −0.65) found fewer. On top, the intent pushes the energy (in −1..1: kept
 within half a standard deviation for Hold, up or down by 0.8 for Lift and
 Ease, as the DJs' own lifts and drops go (median 0.85), the library's top for
 Peak, never the other way), aims the tempo 2% up or down, costs 1 when it goes more than 2% the other way; Switch halves the
@@ -637,7 +634,7 @@ version of the same song (same artist, same title before brackets) sinks, and
 the same artist twice running a little.
 
 Energy is a track's tempo (folded into 80-160) and its aggressiveness
-(seyir-moods), each as z-scores over the library, summed and standardized
+(seyir-styles' mood), each as z-scores over the library, summed and standardized
 again; a track not mooded yet counts as averagely aggressive. Shown 1-10 by
 tenths of the library. Of the measures seyir has, these two are the ones the
 pilot's DJs keep steadiest from a track to the next (the median step 0.48 of
@@ -657,14 +654,12 @@ The 12%: 12.7% of the DJs' next tracks are more than 8% off (8.1% more than
 12%), and with key lock on such a jump keeps the key; the tempo's weight
 keeps 97% of Hold's picks within 8% all the same.
 
-Vocals, tone, danceability and moods come from seyir-moods' model (see
-below), which seyir-styles runs in the background on the audio it has
-decoded for the styles, 64 patches a track. Its probabilities sit where the library puts them (on
-`~/Music`, brightness 0.40-0.48 for 80% of the tracks, danceability above 0.9
-for 75%), so tone, danceability and moods move in the library's standard
-deviations of their logits, as energy does; a mood is kept by a track at
-least half of one above the mean, or half of one above the track before.
-Vocal: a voice probability of 0.5 or more (25% of `~/Music`). Tags
+Vocals, tone, danceability and moods come from the same CLAP pass as the
+styles (see below). Where they sit depends on the library, so tone,
+danceability and moods move in the library's standard deviations of their
+logits, as energy does; a mood is kept by a track at least half of one above
+the mean, or half of one above the track before. Vocal: a voice probability
+of 0.5 or more (25% of `~/Music`). Tags
 (`zig/tags.zig`: ID3v2/v1 in MP3, WAV and AIFF, FLAC Vorbis comments, MP4
 atoms; cover art is never read) give title, artist, album, label and year
 (the original release's when tagged); on the 314 tracks of `~/Music`, 305
@@ -676,7 +671,10 @@ bytes over its length; on the 314 it is ffprobe's stream rate for all.
 
 Measured against what DJs really played: of 151 analysed mixes
 (`~/claude/tmp/djmix-pilot`), 2,021 transitions between identified tracks,
-the real next track ranked among all 2,763 tracks of the mixes:
+the real next track ranked among all 2,763 tracks of the mixes. This was
+with MAEST's sound and styles and EffNet's label model, before CLAP replaced
+them; the pilot's audio is gone, so the weights above stay that fit's
+(without the label model, Hold found 11.6% in the top 12):
 
 | picks by | in the top 5 | in the top 12 | median rank |
 |---|---|---|---|
@@ -701,9 +699,9 @@ embeddings pick as well (5.7%, 10.2%, median 203): 64 bytes a track instead
 of 4,608.
 
 So each track also keeps its sound in 64 numbers (f16): its embedding
-standardized as 3,077 reference tracks' were (the pilot's and `~/Music`) and
-put on their 64 principal axes (`zig/sound64.bin`, 70% of the variance),
-centred on the library's mean. Their cosine ranks every candidate, and only
+standardized as 6,253 reference tracks' were (the open training tracks
+above and `~/Music`) and put on their 64 principal axes (`zig/sound64.bin`,
+93% of the variance), centred on the library's mean. Their cosine ranks every candidate, and only
 the best 1,024 are scored on the full embeddings, for the journey and for
 sounds-like alike. The picks are the same as scoring them all: every one of
 1,000 journeys on the pilot's 2,763 tracks and of 400 on 276,300 made from
@@ -1011,116 +1009,70 @@ seyir-beats --out-dir DIR track.mp3 …  # DIR/<name>.beats (--out FILE for one 
 - MLX's buffer cache is capped at 4 GB (by default it grows to the memory
   limit): a run peaks at 8.3 GB instead of 28, about 9% slower.
 
-## Styles (macOS)
+## Styles, sound and moods (macOS)
 
-`seyir-styles` scores 519 Discogs styles ("Electronic---Dub Techno") with
-MAEST (Alonso-Jiménez et al. 2023, MTG) on the GPU through MLX
-(`zig/stems/maest.zig`), reading the authors' Hugging Face export as is
-(`zig/stems/safetensors.zig`). A track's styles are each style's sigmoid
-averaged over its 30 s windows, at most 16 spread over it. The host runs it
-over the library in the background, 64 tracks a run so the weights load once.
+`seyir-styles` runs CLAP's audio encoder once a track (LAION's
+`music_audioset_epoch_15_esc_90.14`: HTSAT-base, a Swin transformer trained
+against text on music and AudioSet; CC0) on the GPU through MLX
+(`zig/stems/clap.zig`), and reads everything seyir knows of a track's
+character off its 512-d embedding with linear heads
+(`zig/stems/clap_heads.zig`): its styles, the sound the journey and
+sounds-like compare, its vocals, tone and moods. It replaced MAEST (styles,
+sound) and EffNet-Discogs with eight heads and a label model (moods), two
+models over the same audio whose weights could only ship non-commercially.
+The host runs it over the library in the background, 64 tracks a run so the
+weights load once.
 
 ```sh
-for f in config.json model.safetensors; do
-  curl -fL --create-dirs -o ~/.cache/seyir/maest-519l/$f \
-    https://huggingface.co/mtg-upf/discogs-maest-30s-pw-129e-519l/resolve/main/$f
-done                                   # 348 MB
+curl -fL --create-dirs -o ~/.cache/seyir/clap/audio.safetensors \
+  https://github.com/kannonski/seyir/releases/download/weights-1/clap-audio.safetensors  # 138 MB
+# the same from LAION's 2.35 GB checkpoint (music_audioset_epoch_15_esc_90.14.pt):
+# uv run scripts/clap-audio.py checkpoint.pt
 zig build styles                       # zig-out/bin/seyir-styles
-seyir-styles track.mp3 ...             # path, Category---Style:score;… (top 5), ms
-seyir-styles --embed track.mp3 ...     # also its embedding, base64 float16
-seyir-styles --moods 64 track.mp3 ...  # also what seyir-moods --patches 64 gives
+seyir-styles track.mp3 ...             # path, Family---Style:score;… (top 5), ms
+seyir-styles --embed track.mp3 ...     # also the embedding, base64 float16
+seyir-styles --moods track.mp3 ...     # also voice bright dance happy sad aggressive relaxed party
 ```
 
-- Same front end as the authors' feature extractor (16 kHz, 96 Slaney mel
-  bands, log10(1 + 10⁴ x), their normalization) and transformers' AST. With
-  `MLX_ENABLE_TF32=0` the spectrograms match transformers' within 2e-5 and
-  the logits within 4e-5 on the same 16 kHz audio. TF32, MLX's default on
-  M5, moves logits by up to 0.07 (a score by under 0.02) and halves the
-  time; that default is kept.
-- M5 Pro: about 30 ms a window compiled, decoding excluded (0.31 s for a
-  5-minute track, 0.40 uncompiled, the same scores and embeddings); with
-  `--moods`, 0.55 s a track in all, decoding included.
-- Intermediates are released before evaluating and the buffer cache capped
-  at 4 GB: a run peaks at 5.6 GB instead of 19.2, as fast.
-- On 50 tracks of the library, against their genre tags: for 27 of the 35
-  tags more precise than "Electronic", the top three styles include the tag
-  or its Discogs name (House, Acid, Psy-Trance for "Psychedelic", Future Jazz
-  for "Nu-Jazz"), judged by hand; the misses are neighbours (Techno for a
-  "Techhouse" tag). Across the 314: Minimal first on 52, Techno 42, House 30,
-  Experimental 25, Electro 23.
-- Tracks that sound alike: the embedding the authors give for other tasks
-  (after the seventh of 12 layers, CLS and distillation tokens and the
-  patches' mean, 2304 values, averaged over the windows), kept as float16;
-  likeness is the cosine with each dimension standardized over the library,
-  among the tracks that mix (21 ms for 300 000). Measured by how many of a track's
-  five nearest come from its own release (chance 0.056): 0.50 for this, 0.47
-  for the last layer's patch mean, 0.45 for the classifier's input, 0.35 for
-  the 519 style scores; 0.499 from seyir-styles, as from transformers.
-
-## Vocals, timbre and moods (macOS)
-
-`seyir-moods` runs Essentia's EffNet-Discogs (an EfficientNet-B0 trained on
-400 Discogs styles, MTG) and eight of Essentia's classifier heads on its
-1280-d embedding, on the GPU through MLX (`zig/stems/effnet.zig`). It reads
-Essentia's ONNX exports as they are: `zig/stems/onnx.zig` parses the
-protobuf and runs the dozen operators these graphs use. A track's score per
-head is its positive class's probability averaged over the patches (128
-frames, 2 s, every 62 frames), all of them as Essentia does unless
-`--patches` caps them.
-
-```sh
-base=https://essentia.upf.edu/models
-m=discogs-effnet-bsdynamic-1
-for e in onnx json; do
-  curl -fL --create-dirs -o ~/.cache/seyir/effnet/$m.$e $base/feature-extractors/discogs-effnet/$m.$e
-done
-for h in voice_instrumental timbre danceability mood_happy mood_sad mood_aggressive mood_relaxed mood_party; do
-  for e in onnx json; do
-    curl -fL -o ~/.cache/seyir/effnet/$h-discogs-effnet-1.$e $base/classification-heads/$h/$h-discogs-effnet-1.$e
-  done
-done                                   # 22 MB
-zig build moods                        # zig-out/bin/seyir-moods
-seyir-moods track.mp3 ...              # path, voice, bright, dance, happy, sad,
-                                       # aggressive, relaxed, party, ms (tabs)
-seyir-moods --patches 64 track.mp3 ... # at most 64 patches a track
-seyir-moods --embed track.mp3 ...      # also the embedding, base64 float16
-```
-
-The journey also takes Essentia's Discogs label model
-(`discogs_label_embeddings-effnet-bs64-1`, the same EfficientNet trained
-contrastively so that tracks of one record label sit together), run on the
-same patches in the same pass: `--label` prints its 1280-d embedding (before
-the 512-d projection) after the moods, base64 float16, empty without the
-model. `zig/stems/onnx.zig` folds its zero Pads into the convolutions and
-reads its Reshape as a Flatten. seyir keeps them in `labels.f16` beside
-`library.f16` (journal `N id`); tracks with moods but no label have their
-moods found again once, with it. On the pilot's transitions, of Essentia's
-three contrastive models (artist, label, both), the artist and both models
-pick best alone (13.3% and 13.8% in the top 12, MAEST 10.8%), but added to
-seyir's score the label model gains most (12.4% to 13.8%, McNemar p=0.007,
-69 transitions won and 40 lost); two together gain no more.
-
-```sh
-m=discogs_label_embeddings-effnet-bs64-1
-curl -fL -o ~/.cache/seyir/effnet/$m.onnx $base/feature-extractors/discogs-effnet/$m.onnx  # 19 MB
-seyir-moods --label track.mp3 ...      # also the label embedding
-```
-
-- Columns are each head's positive class, found by name in its .json:
-  voice (voice_instrumental), bright (timbre: bright or dark), danceable,
-  happy, sad, aggressive, relaxed, party.
-- Front end as Essentia's TensorflowPredictEffnetDiscogs: 16 kHz mono,
-  512-sample frames every 256 starting 256 before the first sample
-  (zero-padded; the last is the first whose centre reaches the end), a
-  symmetric Hann window, |FFT|², 96 Slaney mel bands (0-8 kHz, unit_tri,
-  edges accumulated in f32), log10(1 + 10⁴ x); an incomplete last patch is
-  dropped. Within 2.3e-5 of a numpy reimplementation on 3 tracks.
-- Against onnxruntime on the same patches (3 tracks, 1383 patches): with
-  `MLX_ENABLE_TF32=0` embeddings within 3.3e-6 and head probabilities within
-  4.6e-6; with TF32 (MLX's default on M5, kept) within 1.5e-3 and 1.6e-3,
-  track scores within 3e-4.
-- M5 Pro, 12 tracks of 4.6 min on average: 288 ms a track, decoding and
-  resampling 205 of it, mel 16, the network 65 (280 patches, 32 a pass,
-  compiled). `--patches 64` brings the network to 21 ms and moves a score by
-  at most 0.027 (0.005 on average). 530 MB resident, MLX's peak 300 MB
-  (576 MB with `--batch 64`, no faster).
+- Front end as LAION's: 48 kHz mono quantized to int16, six 10 s windows
+  spread from 10% to 90% of the track, an STFT of 1024 every 480 (periodic
+  Hann, reflect padded), 64 mel bands, 10·log10, the checkpoint's batch norm,
+  the 1001 frames stretched bicubically to 1024 and folded into a 256×256
+  image. Against laion_clap on the same audio: cosine 0.99999 (the float16
+  weights move it by 5e-6). seyir's MP3 decoding moves a track's embedding
+  more (median cosine 0.986 against laion_clap reading the file with
+  ffmpeg), so the heads learn from seyir's own embeddings of the FMA tracks
+  (the netlabel tracks' are laion_clap's, their audio no longer kept).
+- M5 Pro: 34 ms a track for the six windows, compiled; 0.3 s with decoding.
+  MLX's buffer cache is capped at 4 GB and cleared after each track.
+- Heads and sound axes are made by `scripts/clap-heads.py` from openly
+  licensed tracks only (THIRD_PARTY_NOTICES.md): 3,000 from the Free Music
+  Archive with their genres, 2,939 from netlabel releases with their subject
+  tags.
+- Styles: 68, each a logistic regression on the embedding, named as Discogs
+  names them ("Electronic---Deep House"), fitted balanced and then given back
+  half its style's rarity, so a score reads about as a probability. Weak where
+  open music is scarce: Disco, Funk and Soul (17, 99 and 160 open FMA tracks
+  of 2-10 minutes) find each other little better than chance (average
+  precision 0.06, chance 0.02).
+- Sound: the embedding, each dimension standardized over the library;
+  likeness is the cosine. Of a track's five nearest on `~/Music` (314 tracks,
+  37 releases, chance 0.046), 0.471 come from its own release; MAEST's
+  embedding 0.440.
+- Vocals: a logistic regression learnt from which FMA tracks are sung
+  (SCNet's vocal stem over 5% of the mix for more than a fifth of the
+  track). On 60 library tracks against their own stems: AUC 0.88, 25% called
+  vocal against the stems' 27%.
+- Tone: no model, the windows' spectral centroid (from the STFT above,
+  magnitude-weighted, their geometric mean), 0 at 100 Hz to 1 at 8 kHz on a
+  log scale.
+- Moods (dance, happy, sad, aggressive, relaxed, party): CLAP's text half,
+  each the embedding's likeness to a few prompts' mean less a few opposite
+  ones', standardized over the training tracks. Against EffNet-Discogs'
+  heads on the library (Spearman): aggressive 0.79, party 0.66, relaxed
+  0.60, dance 0.54, sad 0.47, happy 0.46, voice 0.69; tone 0.13, EffNet's
+  timbre head sitting at 0.40-0.48 for 80% of the library.
+- The journal's `V clap` line marks the styles, embeddings and moods after
+  it as this model's: lines from before it (MAEST's, EffNet's) are dropped
+  at start, and those tracks are found again in the background. A server's
+  journal is read the same way.

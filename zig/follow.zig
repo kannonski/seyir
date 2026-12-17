@@ -57,6 +57,8 @@ pub const Follower = struct {
     /// under `map_lock`.
     map: std.ArrayList(u32) = .empty,
     map_lock: Io.Mutex = .init,
+    /// Its lines read so far are this seyir's model's (Library.follow).
+    clap: bool = false,
 
     fn open(f: *Follower) !void {
         const io = f.io;
@@ -71,6 +73,7 @@ pub const Follower = struct {
         defer gpa.free(data);
         const whole = pack.wholeLines(data);
         f.journal_id = pack.journalId(data[0..whole]);
+        f.clap = Library.modelLines(data[0..whole]);
         const lost = try f.lib.streamIds(f.name, data[0..whole], &f.map);
         // Read before this home's journal was lost: read again, from the start.
         if (lost > 0) {
@@ -87,6 +90,7 @@ pub const Follower = struct {
         try f.copy.?.setLength(f.io, 0);
         f.map_lock.lockUncancelable(f.io);
         f.map.clearRetainingCapacity();
+        f.clap = false;
         f.map_lock.unlock(f.io);
         f.journal_id = 0;
         f.read.store(0, .release);
@@ -204,8 +208,6 @@ pub const Follower = struct {
         const io = f.io;
         var embeddings: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
         defer embeddings.deinit(gpa);
-        var labels: std.AutoHashMapUnmanaged(u32, []const u8) = .empty;
-        defer labels.deinit(gpa);
         var lines: []const u8 = "";
         var dir = try Io.Dir.cwd().createDirPathOpen(io, f.kept, .{});
         defer dir.close(io);
@@ -213,7 +215,6 @@ pub const Follower = struct {
         while (try r.next()) |part| switch (part.kind) {
             .journal => lines = part.data[0..pack.wholeLines(part.data)],
             .embedding => try embeddings.put(gpa, std.fmt.parseInt(u32, part.name, 10) catch continue, part.data),
-            .label => try labels.put(gpa, std.fmt.parseInt(u32, part.name, 10) catch continue, part.data),
             .beats => keepFile(io, dir, "beats", part.name, ".beats", part.data),
             .sections => keepFile(io, dir, "sections", part.name, ".sections", part.data),
             _ => {},
@@ -222,7 +223,7 @@ pub const Follower = struct {
         {
             f.map_lock.lockUncancelable(io);
             defer f.map_lock.unlock(io);
-            try f.lib.follow(f.name, lines, &f.map, .{ .embeddings = &embeddings, .labels = &labels });
+            try f.lib.follow(f.name, lines, &f.map, .{ .embeddings = &embeddings }, &f.clap);
         }
         const at = f.read.load(.acquire);
         try f.copy.?.writePositionalAll(io, lines, at);

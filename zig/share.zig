@@ -271,11 +271,6 @@ pub const Share = struct {
                 if (s.lib.emb_file) |file| if ((file.readPositionalAll(s.io, &e, @as(u64, id) * Library.record) catch 0) == e.len)
                     try pack.write(w, .embedding, name, &e);
             },
-            'N' => {
-                var e: [Library.label_record]u8 = undefined;
-                if (s.lib.lab_file) |file| if ((file.readPositionalAll(s.io, &e, @as(u64, id) * Library.label_record) catch 0) == e.len)
-                    try pack.write(w, .label, name, &e);
-            },
             'B' => {
                 _ = fields.next();
                 const h = fields.next() orelse return;

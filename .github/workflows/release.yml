@@ -139,6 +139,6 @@ jobs:
           - `.deb`: `sudo apt install ./seyir_*.deb`, then seyir from the applications menu, or `seyir` in a terminal and http://localhost:8080 in a browser.
           - `.tar.gz`: unpack, run `./seyir`, open http://localhost:8080.
 
-          Some of the built-in models (MAEST, EffNet-Discogs, and seyir's own key and sound weights) are for non-commercial use only: see THIRD_PARTY_NOTICES.md.
+          The built-in models' licences and credits: THIRD_PARTY_NOTICES.md.
           EOF
           gh release create "$GITHUB_REF_NAME" dist/* --title "seyir ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

@@ -95,25 +95,25 @@ MLX's CPU backend is written for Apple's; elsewhere its loops are scalar.
 
 - `vec_simd.h`: MLX's vector type on GCC and Clang vector extensions, as wide
   as the CPU the tools are built for;
-- `conv.patch`: depthwise and 1×1 convolutions (EffNet's) without MLX's
-  naive loops;
+- `conv.patch`: depthwise and 1×1 convolutions without MLX's naive loops;
 - `copy.patch`: contiguous copies in one go.
 
-Stems come out as MLX makes them on the Mac's CPU (within 99 dB); beats,
-sections, styles and moods as ONNX Runtime makes them. On one core of a QEMU
-VM with AVX2, for a 6-minute track:
+Stems come out as MLX makes them on the Mac's CPU (within 99 dB); beats and
+sections as ONNX Runtime makes them. Styles (CLAP) run on MLX alone for now:
+there is no ONNX graph of it yet, so a Windows build has none. On one core of
+a QEMU VM with AVX2, for a 6-minute track:
 
 | | MLX | ONNX Runtime |
 |---|---|---|
 | Beats | 26 s | 26 s |
-| Styles | 45 s | 46 s |
-| Moods | 5 s | 4 s |
 | Sections, from kept stems | 90 s | 272 s |
 | Stems | 9.5 s a segment (≈ 390 s) | 7.1 s (≈ 290 s) |
 
-The vectors are as wide as the CPU the tools are built for:
-`-Dcpu=x86_64_v3` (AVX2) takes moods from 8.5 s to 4.8 s against
-`x86_64_v2`. `zig build tools -Dtarget=x86_64-linux-gnu -Dlevels` builds
+CLAP takes six 10 s windows whatever the track's length: 0.4 s on one core
+of the M5's CPU (Accelerate), not yet timed on the VM; MAEST, which it
+replaced, took 45 s there. The vectors are as wide as the CPU the tools are
+built for: `-Dcpu=x86_64_v3` (AVX2) took EffNet's moods from 8.5 s to 4.8 s
+against `x86_64_v2`. `zig build tools -Dtarget=x86_64-linux-gnu -Dlevels` builds
 them once a level, in `bin/x86-64-v2`, `-v3` and `-v4`; the host starts the
 highest this CPU runs.
 
@@ -130,14 +130,13 @@ The graphs it runs, in `~/.cache/seyir`:
 |---|---|---|
 | `beat_this-final0.onnx` | `scripts/onnx/beatthis.py` | the Beat This! checkpoint |
 | `allin1/<fold>.onnx` | `scripts/onnx/allin1.py` | the ten `.pth` folds |
-| `maest-519l/model.onnx` | `scripts/onnx/maest.py` | `model.safetensors` (beside `config.json`) |
-| `effnet/*.onnx` | Essentia's, as they are | |
 | `scnet_roformer.onnx` | `scripts/onnx/scnet.py` | the SCNet Roformer `.ckpt` and a clone of MSST |
 
 The CPU front ends (spectrograms) are seyir's, the same as on MLX. On the
 CPU the results are MLX's: beats identical on 30 tracks in 30, sections
-identical (with TF32 off), the top five styles identical on 12 in 12, moods
-within 0.001.
+identical (with TF32 off). MLX on the CPU against the GPU, for CLAP: the top
+five styles identical on 12 tracks in 12, embeddings at cosine 1.00000, moods
+within 0.002.
 
 `scripts/fetch-weights.sh --onnx` gets them all on Linux: the weights from
 their authors, Microsoft's ONNX Runtime (checked against its SHA-256) in
