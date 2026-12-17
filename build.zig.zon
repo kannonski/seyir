@@ -1,6 +1,6 @@
 .{
     .name = .seyir,
-    .version = "0.1.3",
+    .version = "0.1.4",
     .dependencies = .{
         .pffft = .{
             .url = "git+https://github.com/marton78/pffft.git#391ba81d937c8ba77e566244e7ad31a03fccd871",
